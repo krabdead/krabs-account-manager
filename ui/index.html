@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="themes.css">
 <link rel="stylesheet" href="settings2.css">
+<link rel="stylesheet" href="games.css">
 </head>
 <body>
 <div class="bg" aria-hidden="true"></div>
@@ -55,6 +56,7 @@
     <button class="nav active" id="navAcc" data-act="accounts" aria-current="page"><svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c0-3.6 3.1-5.5 7-5.5s7 1.9 7 5.5"/></svg><span>Accounts</span></button>
     <button class="nav" id="navDash" data-act="dashboard"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="7" rx="1.5"/><rect x="3" y="13" width="8" height="7" rx="1.5"/><rect x="13" y="13" width="8" height="7" rx="1.5"/></svg><span>Dashboard</span></button>
     <button class="nav" id="navHist" data-act="history"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span>History</span></button>
+    <button class="nav" id="navGames" data-act="games"><svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg><span>Games</span></button>
     <button class="nav" id="navSet" data-act="settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Settings</span></button>
     <p class="nlab" aria-hidden="true">Quick actions</p>
     <button class="nav" id="addBtn" data-act="add"><svg viewBox="0 0 24 24"><circle cx="10" cy="8.5" r="3.5"/><path d="M3.5 20c0-3.6 2.9-5.5 6.5-5.5 1.3 0 2.5.2 3.5.7M18 14v6M15 17h6"/></svg><span class="lbl">Add account</span></button>
@@ -121,6 +123,32 @@
     <div id="histF" class="gbar" role="group" aria-label="Filter history"></div>
     <div id="histList" class="hlist"></div>
     <p id="histEmpty" class="empty hempty" hidden>No history yet — launches and rejoins show up here.</p>
+   </div>
+   <div id="pgGames" class="page" hidden>
+    <header class="top"><div class="ttl"><p class="eyebrow">Drops</p><h2>Games</h2></div></header>
+    <div class="sets"><div class="scols">
+      <div class="glass sc">
+        <div class="sch"><i class="si" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg></i><div><h3>Watched games</h3><p class="muted">Windows in these games are read for your keywords.</p></div></div>
+        <div id="gwList" class="gl"></div>
+        <p id="gwEmpty" class="muted gempty">No watched games yet.</p>
+        <form id="gwAdd" class="row" autocomplete="off">
+          <input id="gwPlace" type="text" placeholder="Place ID or game link" aria-label="Place ID or game link to watch">
+          <button id="gwAddBtn" class="btn primary" type="submit"><span class="lbl">Add game</span></button>
+        </form>
+        <p class="muted gempty">Reads the screen only: no mods, no input sent to Roblox. Click a keyword to remove it.</p>
+      </div>
+      <div class="glass sc">
+        <div class="sch"><i class="si" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c0-3.6 3.1-5.5 7-5.5s7 1.9 7 5.5"/></svg></i><div><h3>Open accounts</h3><p class="muted">Test scan shows the text read from a window.</p></div></div>
+        <div id="gcList" class="gl"></div>
+        <p id="gcEmpty" class="muted gempty">No Roblox windows open from this app.</p>
+        <p class="muted gempty">Minimized windows can't be read. Keep them on screen (docked is fine).</p>
+      </div>
+      <div class="glass sc">
+        <div class="sch"><i class="si" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></i><div><h3>Live drops</h3><p class="muted">Newest first. Also saved in History.</p></div></div>
+        <div id="gdList" class="gl gd" aria-live="polite"></div>
+        <p id="gdEmpty" class="muted gempty">No drops yet.</p>
+      </div>
+    </div></div>
    </div>
    <div id="pgSet" class="page" hidden>
     <header class="top"><div class="ttl"><p class="eyebrow">Preferences</p><h2>Settings</h2></div></header>
@@ -214,5 +242,6 @@
 <script src="app.js"></script>
 <script src="themes.js"></script>
 <script src="settings2.js"></script>
+<script src="games.js"></script>
 </body>
 </html>

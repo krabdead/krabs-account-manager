@@ -10,6 +10,7 @@ mod rejoin;
 mod thumbs;
 mod background;
 mod history;
+mod drops;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -597,11 +598,12 @@ async fn launch_accounts(
         let secs = if i + 1 == picked.len() { 30 } else { 15 };
         match launch_one(&state, a, &target, secs).await {
             Ok(Some(pid)) => {
+                // kept for every launch: the Games page reads the place from it
+                if let Ok(mut t) = state.targets.lock() {
+                    t.insert(a.user_id, target.clone());
+                }
                 let wanted = st0.rejoin_accounts.is_empty() || st0.rejoin_accounts.contains(&a.user_id);
                 if st0.auto_rejoin && wanted {
-                    if let Ok(mut t) = state.targets.lock() {
-                        t.insert(a.user_id, target.clone());
-                    }
                     if let Ok(mut r) = state.rejoin.lock() {
                         r.track(a.user_id, pid, String::new());
                     }
@@ -1215,6 +1217,7 @@ pub fn run() {
         .setup(|app| {
             let h = app.handle().clone();
             let _ = app.state::<AppState>().app.set(h.clone());
+            tauri::async_runtime::spawn(drops::scan_loop(h.clone()));
             tauri::async_runtime::spawn(rejoin_loop(h));
             start_hotkeys(app.handle());
             build_tray(app)?;
@@ -1299,7 +1302,10 @@ pub fn run() {
             clear_history,
             show_main,
             toggle_switcher,
-            switcher_resize
+            switcher_resize,
+            drops::drop_feed,
+            drops::test_drop_scan,
+            drops::drop_clients
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

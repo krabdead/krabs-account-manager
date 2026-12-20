@@ -1,0 +1,19 @@
+/* Games page (drop watcher) */
+.gw{display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:12px;background:rgba(255,255,255,.03);border:1px solid var(--line)}
+.gwh{display:flex;align-items:center;gap:10px}
+.gwh .sw{flex:none}
+.gw .vh,.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.gwk{display:flex;flex-wrap:wrap;gap:6px}
+.chip.kw::after{content:"\00d7";margin-left:6px;opacity:.6}
+.chip.kw:hover::after{opacity:1}
+.gwadd{display:flex;gap:6px}
+.gwadd input{flex:1;height:34px}
+.gwadd .btn{flex:none}
+.gc{display:flex;flex-direction:column;gap:6px}
+.gch{display:flex;align-items:center;gap:10px}
+.gst{font-size:12.5px}
+.gst.ok{color:var(--ok)}.gst.warn{color:var(--warn)}.gst.dim{color:var(--dim)}
+.gocr{max-height:160px;overflow:auto;margin:0;padding:8px 10px;border-radius:10px;background:rgba(6,4,11,.72);border:1px solid var(--line2);font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;user-select:text}
+.gocr.bad{color:var(--warn)}
+.gd{max-height:420px;overflow-y:auto}
+.gd .hrow time{width:auto}
