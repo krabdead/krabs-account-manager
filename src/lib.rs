@@ -687,8 +687,21 @@ fn dock_layout(tiles: Vec<Tile>, window: tauri::WebviewWindow, state: State<'_, 
 }
 
 #[tauri::command]
+/// Leaving the Dashboard: minimize the docked windows (they come back on return) instead of leaving them
+/// floating over the other pages.
 fn undock_all(state: State<'_, AppState>) {
-    undock_all_inner(&state);
+    let docked: Vec<u32> = state.layout.lock().map(|l| l.iter().map(|t| t.pid).collect()).unwrap_or_default();
+    if let Ok(c) = state.clients.lock() {
+        let hs: Vec<HWND> = c
+            .iter()
+            .filter(|c| c.hwnd != 0 && docked.contains(&c.pid) && grid::window_pid(c.hwnd as HWND) == Some(c.pid))
+            .map(|c| c.hwnd as HWND)
+            .collect();
+        grid::park(&hs);
+    }
+    if let Ok(mut l) = state.layout.lock() {
+        l.clear();
+    }
 }
 
 #[tauri::command]
