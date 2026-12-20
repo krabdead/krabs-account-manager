@@ -47,6 +47,20 @@ The app checks for updates on start and asks before installing one.
 
 Windows 10/11 x64. Requires the Roblox Player.
 
+### "Windows protected your PC" (SmartScreen)
+
+When you run the installer, Windows SmartScreen will most likely show a blue
+**"Windows protected your PC"** warning. This is expected: the installer is not signed with a paid
+Windows code-signing certificate yet, and SmartScreen warns about any new file that few people have
+downloaded. It does not mean a virus was found.
+
+To install anyway: click **More info**, then **Run anyway**.
+
+Only do this for the installer downloaded from this repository's
+[Releases](https://github.com/krabdead/krabs-account-manager/releases) page. If you're unsure, you can
+upload the file to [VirusTotal](https://www.virustotal.com/) first, or build it yourself from source.
+Updates installed from inside the app are checked against the app's own update signature.
+
 ## Build from source
 
 Requires Rust (stable) and the Tauri CLI (`cargo install tauri-cli --version "^2"`).
