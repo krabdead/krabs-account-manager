@@ -1,0 +1,58 @@
+# Krab's Account Manager
+
+A fast, native Windows app to manage and launch your own Roblox accounts side by side.
+
+> **Made with AI.** This app was designed and written with the help of AI (Claude by Anthropic),
+> directed and tested by its owner.
+>
+> **Built with Rust.** The core is written in [Rust](https://www.rust-lang.org/) with
+> [Tauri 2](https://tauri.app/): a small, memory-safe native program, not a browser bundle or a script.
+
+Not affiliated with or endorsed by Roblox Corporation.
+
+## Features
+
+- Save accounts behind one master password and launch many at once
+- Dashboard that docks the Roblox windows into the app, with pages and fullscreen
+- Same server for all, join a friend by username, private server links
+- Account status: online / in game, Robux, expired-login warning
+- Groups, notes and colours for accounts
+- Auto-rejoin when a client crashes
+- Global hotkeys
+- Automatic updates from this repository's releases (signed)
+
+## Safety
+
+What the app does to keep your accounts safe:
+
+- **Your logins never leave your PC** except to Roblox's own servers. There is no account system,
+  no telemetry, no analytics and no third-party server.
+- **Encrypted on disk.** Saved logins are encrypted with your master password (scrypt + AES via Fernet)
+  and Windows DPAPI. The password itself is never stored.
+- **Logins stay in the Rust core.** They are never shown in the window, written to logs or put in URLs.
+- **You sign in on Roblox's real login page**, in a private window. The app never sees your Roblox password.
+- **No cheats, no injection.** The app does not modify, inject into or automate Roblox gameplay. It only
+  launches the official Roblox Player the same way the website does.
+- **Signed updates.** Every update is signed; the app refuses an update whose signature doesn't match.
+- **Open source.** All the code is here to read.
+
+No software is risk-free: keep your master password strong, and only download the installer from this
+repository's Releases page.
+
+## Install
+
+Download `Krabs-Account-Manager_x.y.z_x64-setup.exe` from
+[Releases](https://github.com/krabdead/krabs-account-manager/releases/latest) and run it.
+The app checks for updates on start and asks before installing one.
+
+Windows 10/11 x64. Requires the Roblox Player.
+
+## Build from source
+
+Requires Rust (stable) and the Tauri CLI (`cargo install tauri-cli --version "^2"`).
+
+```powershell
+cargo tauri build
+```
+
+Releases are made with `scripts/release.ps1` (see `scripts/README-release.md`).

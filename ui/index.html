@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Krab's Account Manager</title>
+<link rel="icon" href="img/logo.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="bg" aria-hidden="true"></div>
+
+<main id="lock" class="screen lock" hidden>
+  <div class="lockwrap">
+    <aside class="lockart" aria-hidden="true">
+      <img class="mark" src="img/logo.png" alt="">
+      <p class="eyebrow">Krab's</p>
+      <p class="word">Account Manager</p>
+      <ul class="feats">
+        <li><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>Encrypted vault that never leaves this PC</li>
+        <li><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></svg>Launch many accounts in one click</li>
+        <li><svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="7" rx="1.5"/><rect x="3" y="13" width="8" height="7" rx="1.5"/><rect x="13" y="13" width="8" height="7" rx="1.5"/></svg>Every window docked in a live grid</li>
+      </ul>
+    </aside>
+    <form id="lockForm" class="glass card" autocomplete="off">
+      <div class="lockhead">
+        <img class="logo big" src="img/logo.png" alt="" aria-hidden="true">
+        <p class="eyebrow">Krab's Account Manager</p>
+      </div>
+      <h1 id="lockTitle">Unlock</h1>
+      <p id="lockHint" class="muted" hidden>If you forget this password, your saved accounts cannot be recovered.</p>
+      <input id="pw" class="ipw" type="password" placeholder="Password" aria-label="Password" autocomplete="current-password">
+      <input id="pw2" class="ipw" type="password" placeholder="Confirm password" aria-label="Confirm password" autocomplete="new-password" hidden>
+      <p id="lockErr" class="err" role="alert"></p>
+      <button id="lockBtn" class="btn primary" type="submit"><span class="lbl">Unlock</span></button>
+      <button id="forgotBtn" class="link" type="button">Forgot password?</button>
+      <div id="resetBox" class="danger" hidden>
+        <p>This deletes all saved accounts on this PC. They cannot be recovered.</p>
+        <input id="delTxt" type="text" placeholder="Type DELETE to confirm" aria-label="Type DELETE to confirm" autocomplete="off">
+        <div class="row">
+          <button id="resetCancel" class="btn" type="button">Cancel</button>
+          <button id="resetBtn" class="btn dangerbtn" type="button" disabled><span class="lbl">Delete everything</span></button>
+        </div>
+      </div>
+    </form>
+  </div>
+</main>
+
+<div id="app" class="app" hidden>
+  <nav class="side glass" aria-label="Menu">
+    <div class="brand"><img class="logo" src="img/logo.png" alt="" aria-hidden="true"><span><b>Krab's</b><small>Account Manager</small></span></div>
+    <p class="nlab" aria-hidden="true">Workspace</p>
+    <button class="nav active" id="navAcc" data-act="accounts" aria-current="page"><svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c0-3.6 3.1-5.5 7-5.5s7 1.9 7 5.5"/></svg><span>Accounts</span></button>
+    <button class="nav" id="navDash" data-act="dashboard"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="7" rx="1.5"/><rect x="3" y="13" width="8" height="7" rx="1.5"/><rect x="13" y="13" width="8" height="7" rx="1.5"/></svg><span>Dashboard</span></button>
+    <button class="nav" id="navSet" data-act="settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Settings</span></button>
+    <p class="nlab" aria-hidden="true">Quick actions</p>
+    <button class="nav" id="addBtn" data-act="add"><svg viewBox="0 0 24 24"><circle cx="10" cy="8.5" r="3.5"/><path d="M3.5 20c0-3.6 2.9-5.5 6.5-5.5 1.3 0 2.5.2 3.5.7M18 14v6M15 17h6"/></svg><span class="lbl">Add account</span></button>
+    <button class="nav" id="gridBtn" data-act="grid"><svg viewBox="0 0 24 24"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg><span class="lbl">Arrange windows</span></button>
+    <button class="nav" id="closeBtn" data-act="closeall"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9.5 9.5l5 5M14.5 9.5l-5 5"/></svg><span class="lbl">Close all Roblox</span></button>
+    <div class="sfoot">
+      <p id="status" class="status muted" aria-live="polite">Ready</p>
+      <button class="nav" id="lockNav" data-act="lock"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span>Lock vault</span></button>
+    </div>
+  </nav>
+  <section class="main">
+   <div id="pgAcc" class="page">
+    <header class="top">
+      <div class="ttl"><p class="eyebrow">Workspace</p><h2>Accounts</h2></div>
+      <p id="accMeta" class="meta" aria-live="polite"></p>
+      <button id="statBtn" class="btn sq" type="button" title="Refresh status" aria-label="Refresh status"><span class="lbl"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.5-4.5M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5M20 20v-4h-4"/></svg></span></button>
+      <label class="check all"><input type="checkbox" id="selAll" aria-label="Select all accounts"><i class="box"></i><span>Select all</span></label>
+    </header>
+    <div id="gbar" class="gbar" role="group" aria-label="Filter by group" hidden></div>
+    <div id="list" class="list"></div>
+    <p id="empty" class="empty" hidden>No accounts yet — click Add account.</p>
+    <footer class="bar glass">
+      <div id="chips" class="chips" role="group" aria-label="Saved games" hidden></div>
+      <form id="nameRow" class="row nm" autocomplete="off" hidden>
+        <input id="gameName" type="text" placeholder="Game name" aria-label="Game name" maxlength="40">
+        <button id="gameOk" class="btn primary" type="submit"><span class="lbl">Save</span></button>
+        <button id="gameNo" class="btn" type="button"><span class="lbl">Cancel</span></button>
+      </form>
+      <div id="optRow" class="optrow" hidden>
+        <label class="sw"><input id="sameSrv" type="checkbox"><i class="knob"></i><span>Same server <small>all selected accounts join one public server</small></span></label>
+        <div class="fr"><input id="friend" type="text" placeholder="Join a friend (Roblox username)" aria-label="Join a friend (Roblox username)" aria-describedby="friendHelp" maxlength="40" autocomplete="off"><small id="friendHelp" class="muted" hidden>The place below is ignored while a friend is set.</small></div>
+      </div>
+      <input id="place" class="iplace" type="text" placeholder="Place ID, game or private server link (optional)" aria-label="Place ID, game link or private server link">
+      <button id="optBtn" class="btn" type="button" title="Launch options" aria-expanded="false" aria-controls="optRow"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span class="lbl">Options</span><i class="pip" hidden></i></button>
+      <button id="starBtn" class="btn" type="button" title="Save this place as a game"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg><span class="lbl">Save game</span></button>
+      <button id="launchBtn" class="btn primary big" type="button"><svg class="ic fill" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg><span class="lbl">Launch selected</span></button>
+    </footer>
+   </div>
+   <div id="pgDash" class="page" hidden>
+    <div class="dtool glass">
+      <h2>Dashboard</h2>
+      <button id="dLaunch" class="btn primary" type="button"><svg class="ic fill" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg><span class="lbl">Launch selected</span></button>
+      <span id="dPager" class="pager" hidden><button id="dPrev" class="btn sq" type="button" aria-label="Previous page">‹</button><span id="dPage" aria-live="polite"></span><button id="dNext" class="btn sq" type="button" aria-label="Next page">›</button></span>
+      <span class="grp">
+        <button id="dDock" class="btn sq" type="button" title="Re-dock windows"><span class="lbl"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.5-4.5M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5M20 20v-4h-4"/></svg><span class="t">Re-dock</span></span></button>
+        <button id="dFull" class="btn sq" type="button" title="Fullscreen (F11)"><span class="lbl"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span class="t">Fullscreen</span></span></button>
+        <button id="dAcc" class="btn sq" type="button" title="Back to Accounts"><span class="lbl"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c0-3.6 3.1-5.5 7-5.5s7 1.9 7 5.5"/></svg><span class="t">Accounts</span></span></button>
+      </span>
+      <button id="dClose" class="btn warnbtn" type="button"><span class="lbl">Close all</span></button>
+    </div>
+    <p id="dEmpty" class="empty dempty" hidden>No Roblox windows yet — launch accounts to see them here.</p>
+    <div id="dGrid" class="dgrid"></div>
+   </div>
+   <div id="pgSet" class="page" hidden>
+    <header class="top"><div class="ttl"><p class="eyebrow">Preferences</p><h2>Settings</h2></div></header>
+    <div class="sets"><div class="scols">
+      <form id="pwForm" class="glass sc" autocomplete="off">
+        <div class="sch"><i class="si" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></i><div><h3>Master password</h3><p class="muted">Unlocks your encrypted account vault.</p></div></div>
+        <input id="pwOld" class="ipw" type="password" placeholder="Current password" aria-label="Current password" autocomplete="current-password">
+        <input id="pwNew" class="ipw" type="password" placeholder="New password (min 8 characters)" aria-label="New password" autocomplete="new-password">
+        <input id="pwNew2" class="ipw" type="password" placeholder="Confirm new password" aria-label="Confirm new password" autocomplete="new-password">
+        <p id="pwErr" class="err" role="alert"></p>
+        <button id="pwBtn" class="btn primary" type="submit"><span class="lbl">Change password</span></button>
+      </form>
+      <div class="glass sc">
+        <div class="sch"><i class="si" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="7" rx="1.5"/><rect x="3" y="13" width="8" height="7" rx="1.5"/><rect x="13" y="13" width="8" height="7" rx="1.5"/></svg></i><div><h3>Windows</h3><p class="muted">What happens after you launch.</p></div></div>
+        <label class="sw"><input id="autoArr" type="checkbox"><i class="knob"></i><span>Arrange Roblox windows in a grid after launching</span></label>
+      </div>
+      <div class="glass sc">
+        <div class="sch"><i class="si" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg></i><div><h3>Default place</h3><p class="muted">Filled in automatically with the last place you launched.</p></div></div>
+        <div class="row"><input id="lastPlace" type="text" placeholder="Place ID or game link" aria-label="Default place"><button id="placeSave" class="btn primary" type="button"><span class="lbl">Save</span></button><button id="placeClear" class="btn" type="button"><span class="lbl">Clear</span></button></div>
+      </div>
+      <div class="glass sc">
+        <div class="sch"><i class="si" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg></i><div><h3>Saved games</h3><p class="muted">One-click places on the Accounts page.</p></div></div>
+        <div id="gamesList" class="gl"></div>
+        <p id="gamesEmpty" class="muted gempty">No saved games yet — type a place on the Accounts page and press Save game.</p>
+      </div>
+      <div class="glass sc">
+        <div class="sch"><i class="si" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-4.5M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5M20 20v-4h-4"/></svg></i><div><h3>Auto-rejoin</h3><p class="muted">Relaunch a client that closes or crashes.</p></div></div>
+        <label class="sw"><input id="rjOn" type="checkbox"><i class="knob"></i><span>Rejoin automatically</span></label>
+        <div id="rjBox" class="gl" role="group" aria-label="Accounts to rejoin"></div>
+        <p class="muted gempty">Tick none to watch all launched accounts.</p>
+      </div>
+      <div class="glass sc">
+        <div class="sch"><i class="si" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></i><div><h3>Private servers</h3><p class="muted">VIP links, one click on the Accounts page.</p></div></div>
+        <div id="psList" class="gl"></div>
+        <p id="psEmpty" class="muted gempty">No private servers yet.</p>
+        <form id="psForm" class="row" autocomplete="off">
+          <input id="psName" type="text" placeholder="Name" aria-label="Private server name" maxlength="40">
+          <input id="psLink" type="text" placeholder="Private server link" aria-label="Private server link">
+          <button id="psAdd" class="btn primary" type="submit"><span class="lbl">Add</span></button>
+        </form>
+      </div>
+      <div class="glass sc">
+        <div class="sch"><i class="si" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></svg></i><div><h3>Hotkeys</h3><p class="muted">Global shortcuts that work while Roblox is focused.</p></div></div>
+        <div id="hkList" class="gl"></div>
+        <p class="muted gempty">Click a field, press a combo with Ctrl, Alt, Shift or Win. Esc clears.</p>
+      </div>
+    </div></div>
+   </div>
+  </section>
+  <div id="edPop" class="pop glass" role="dialog" aria-label="Edit account" hidden>
+    <p id="edTitle" class="eyebrow"></p>
+    <label class="fl"><span>Group</span><input id="edGroup" type="text" list="grpList" maxlength="40" placeholder="e.g. Farm, Alts" autocomplete="off"></label>
+    <datalist id="grpList"></datalist>
+    <label class="fl"><span>Note</span><textarea id="edNote" maxlength="300" rows="2" placeholder="Anything to remember"></textarea></label>
+    <div class="fl"><span id="edColL">Colour</span><div id="edCol" class="sws" role="radiogroup" aria-labelledby="edColL"></div></div>
+    <div class="row"><button id="edCancel" class="btn" type="button"><span class="lbl">Cancel</span></button><button id="edSave" class="btn primary" type="button"><span class="lbl">Save</span></button></div>
+  </div>
+</div>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>
