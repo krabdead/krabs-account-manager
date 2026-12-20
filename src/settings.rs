@@ -28,25 +28,6 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// Mute + lower the priority of Roblox windows that aren't in front.
     pub quiet_background: bool,
-    /// Games page: games whose windows are OCR-scanned for rare-drop keywords.
-    pub game_watches: Vec<GameWatch>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-#[serde(default)]
-pub struct GameWatch {
-    pub place_id: u64,
-    pub name: String,
-    pub keywords: Vec<String>,
-    pub enabled: bool,
-}
-
-/// Anime Pixel Legends (root place of universe 10774764208).
-pub const APL_PLACE: u64 = 127888232241302;
-
-pub fn default_watches() -> Vec<GameWatch> {
-    let kw = ["Mythic", "Secret", "Divine", "Legendary", "Shiny"];
-    vec![GameWatch { place_id: APL_PLACE, name: "Anime Pixel Legends".into(), keywords: kw.map(String::from).to_vec(), enabled: true }]
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -102,7 +83,6 @@ impl Default for Settings {
             start_minimized: false,
             close_to_tray: false,
             quiet_background: false,
-            game_watches: default_watches(),
         }
     }
 }
@@ -156,18 +136,6 @@ pub fn clean(s: &mut Settings) {
     });
     s.presets.truncate(30);
     s.launch_delay_secs = s.launch_delay_secs.clamp(10, 120);
-    let mut seen = std::collections::HashSet::new();
-    s.game_watches.retain(|w| w.place_id != 0 && seen.insert(w.place_id));
-    s.game_watches.truncate(20);
-    for w in &mut s.game_watches {
-        w.name = w.name.trim().chars().take(60).collect();
-        for k in &mut w.keywords {
-            *k = k.trim().chars().take(40).collect::<String>().trim_end().to_string();
-        }
-        let mut seen = std::collections::HashSet::new();
-        w.keywords.retain(|k| !k.is_empty() && seen.insert(k.to_lowercase()));
-        w.keywords.truncate(30);
-    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -309,35 +277,6 @@ mod tests {
         clean(&mut s);
         assert_eq!(s.theme, "");
         assert!(!s.darker);
-    }
-
-    #[test]
-    fn clean_game_watches() {
-        let w = |id: u64, kws: Vec<String>| GameWatch { place_id: id, name: format!("  g{id} "), keywords: kws, enabled: true };
-        let mut kws: Vec<String> = vec![" Mythic ".into(), "mythic".into(), "  ".into(), "x".repeat(50)];
-        kws.extend((0..40).map(|i| format!("k{i}")));
-        let mut s = Settings { game_watches: vec![w(0, vec![]), w(5, kws), w(5, vec![])], ..Default::default() };
-        s.game_watches.extend((10..40).map(|i| w(i, vec![])));
-        clean(&mut s);
-        assert_eq!(s.game_watches.len(), 20);
-        let g = &s.game_watches[0];
-        assert_eq!((g.place_id, g.name.as_str()), (5, "g5"));
-        assert_eq!(g.keywords.len(), 30);
-        assert_eq!(g.keywords[0], "Mythic");
-        assert_eq!(g.keywords[1], "x".repeat(40));
-        assert_eq!(s.game_watches[1].place_id, 10);
-    }
-
-    #[test]
-    fn old_file_gets_default_watch() {
-        let d = tmp_dir();
-        std::fs::create_dir_all(&d).unwrap();
-        let p = d.join("s.json");
-        std::fs::write(&p, r#"{"auto_arrange":true}"#).unwrap();
-        assert_eq!(load(&p).game_watches, default_watches());
-        std::fs::write(&p, r#"{"game_watches":[]}"#).unwrap();
-        assert!(load(&p).game_watches.is_empty()); // removing the default sticks
-        std::fs::remove_dir_all(&d).ok();
     }
 
     #[test]

@@ -1,16 +1,19 @@
 //! Games page: spot rare drops by reading Roblox windows with Windows' built-in OCR.
 //! Screen only: no injection, no memory reads, no input sent to Roblox.
+//!
+//! CONTRACT (UI + dropstats rely on these): `DropHit` fields, `all()`, event "drop" (payload DropHit),
+//! history kind "drop", commands drop_feed {limit, placeId?}, test_drop_scan {userId}, drop_clients.
 
-use crate::{log_event, roblox::LaunchTarget, settings, AppState};
+use crate::{capture, log_event, roblox::LaunchTarget, AppState};
 use serde::Serialize;
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 const DEDUPE: Duration = Duration::from_secs(60);
 const KEEP: usize = 100;
-pub const MINIMIZED: &str = "Window is minimized â€” Windows can't capture it. Restore it to scan.";
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct DropHit {
@@ -18,8 +21,24 @@ pub struct DropHit {
     pub user_id: u64,
     pub name: String,
     pub place_id: u64,
-    pub keyword: String,
+    /// checklist item text that matched
+    pub item: String,
+    /// tier name of that item ("" = none)
+    pub tier: String,
+    /// OCR line it was found in (at most 200 chars)
     pub text: String,
+    /// screenshot file name in shots::dir(), if saved
+    pub shot: Option<String>,
+}
+
+pub fn log_file() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default();
+    base.join("RobloxAccountManager").join("drops_log.json")
+}
+
+/// Every drop ever logged (newest first, capped at 5000), for stats and the gallery.
+pub fn all() -> Vec<DropHit> {
+    todo!("scan agent: persisted log, loaded once from log_file()")
 }
 
 /// Recent drops (newest first) + the (account, keyword) pairs seen lately, for the 60 s dedupe.
@@ -93,141 +112,9 @@ fn clients(state: &AppState) -> Vec<(u64, String, isize, Option<u64>)> {
     cs.into_iter().map(|(u, n, h)| (u, n, h, t.get(&u).and_then(place_of))).collect()
 }
 
-/// Every 3 s: OCR the windows of accounts in an enabled watched game, report keyword hits.
-pub async fn scan_loop(app: AppHandle) {
-    loop {
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        let state = app.state::<AppState>();
-        let watches: Vec<settings::GameWatch> = settings::load(&settings::settings_file())
-            .game_watches
-            .into_iter()
-            .filter(|w| w.enabled && !w.keywords.is_empty())
-            .collect();
-        let jobs: Vec<_> = clients(&state)
-            .into_iter()
-            .filter_map(|(u, n, h, p)| watches.iter().find(|w| Some(w.place_id) == p).map(|w| (u, n, h, w.clone())))
-            .collect();
-        if jobs.is_empty() {
-            continue;
-        }
-        // OCR blocks (WinRT .join()), keep it off the async workers
-        let Ok(found) = tauri::async_runtime::spawn_blocking(move || {
-            jobs.into_iter()
-                .filter_map(|(u, n, h, w)| scan(h).ok().map(|lines| (u, n, w.place_id, find(&lines, &w.keywords))))
-                .collect::<Vec<_>>()
-        })
-        .await
-        else {
-            continue;
-        };
-        for (user_id, name, place_id, hits) in found {
-            for (keyword, text) in hits {
-                let Ok(mut feed) = FEED.lock() else { continue };
-                if !feed.fresh(user_id, &keyword, Instant::now()) {
-                    continue;
-                }
-                let d = DropHit { ts: now_secs(), user_id, name: name.clone(), place_id, keyword, text };
-                feed.push(d.clone());
-                drop(feed);
-                let _ = app.emit("drop", &d);
-                log_event(&state, Some(user_id), &name, "drop", format!("{}: {}", d.keyword, d.text));
-            }
-        }
-    }
-}
-
-// ---- capture + OCR ----
-
-/// OCR lines of a Roblox window. Err(MINIMIZED) for minimized windows.
-pub fn scan(hwnd: isize) -> Result<Vec<String>, String> {
-    let (w, h, px) = capture(hwnd)?;
-    ocr(w, h, &px)
-}
-
-/// BGRA pixels (top-down, alpha forced opaque) of the whole window.
-fn capture(hwnd: isize) -> Result<(i32, i32, Vec<u8>), String> {
-    use std::ptr::null_mut;
-    use windows_sys::Win32::Foundation::RECT;
-    use windows_sys::Win32::Graphics::Gdi::*;
-    use windows_sys::Win32::Storage::Xps::PrintWindow;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsWindow};
-    let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
-    // SAFETY: plain GDI calls on handles created and freed here; hwnd validity is checked first
-    unsafe {
-        if IsWindow(hwnd) == 0 {
-            return Err("Window is gone".into());
-        }
-        if IsIconic(hwnd) != 0 {
-            return Err(MINIMIZED.into());
-        }
-        // PrintWindow waits on the window's thread with no timeout: a frozen client would stall every scan
-        if crate::grid::is_hung(hwnd) {
-            return Err("Window is not responding".into());
-        }
-        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        GetWindowRect(hwnd, &mut r);
-        let (w, h) = (r.right - r.left, r.bottom - r.top);
-        if w <= 0 || h <= 0 || w > 8192 || h > 8192 {
-            return Err("Window has no usable size".into());
-        }
-        let screen = GetDC(null_mut());
-        let dc = CreateCompatibleDC(screen);
-        let bmp = CreateCompatibleBitmap(screen, w, h);
-        let old = SelectObject(dc, bmp);
-        // 2 = PW_RENDERFULLCONTENT: copies DWM's image, works for DirectX windows like Roblox
-        let printed = PrintWindow(hwnd, dc, 2) != 0;
-        SelectObject(dc, old); // GetDIBits needs the bitmap out of any DC
-        let mut bi: BITMAPINFO = std::mem::zeroed();
-        bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        bi.bmiHeader.biWidth = w;
-        bi.bmiHeader.biHeight = -h; // top-down
-        bi.bmiHeader.biPlanes = 1;
-        bi.bmiHeader.biBitCount = 32;
-        bi.bmiHeader.biCompression = BI_RGB;
-        let mut px = vec![0u8; (w * h * 4) as usize];
-        let got = GetDIBits(screen, bmp, 0, h as u32, px.as_mut_ptr().cast(), &mut bi, DIB_RGB_COLORS);
-        DeleteObject(bmp);
-        DeleteDC(dc);
-        ReleaseDC(null_mut(), screen);
-        if !printed || got == 0 {
-            return Err("Could not capture the window".into());
-        }
-        px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
-        Ok((w, h, px))
-    }
-}
-
-/// Halves the image (nearest pixel) until it fits `max` on both sides.
-fn shrink(mut w: i32, mut h: i32, mut px: Vec<u8>, max: i32) -> (i32, i32, Vec<u8>) {
-    while w > max || h > max {
-        let (nw, nh) = (w / 2, h / 2);
-        let mut out = Vec::with_capacity((nw * nh * 4) as usize);
-        for y in 0..nh {
-            for x in 0..nw {
-                let i = (((y * 2) * w + x * 2) * 4) as usize;
-                out.extend_from_slice(&px[i..i + 4]);
-            }
-        }
-        (w, h, px) = (nw, nh, out);
-    }
-    (w, h, px)
-}
-
-fn ocr(w: i32, h: i32, px: &[u8]) -> Result<Vec<String>, String> {
-    use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
-    use windows::Media::Ocr::OcrEngine;
-    use windows::Storage::Streams::DataWriter;
-    let run = || -> windows::core::Result<Vec<String>> {
-        let max = OcrEngine::MaxImageDimension()? as i32;
-        let (w, h, px) = shrink(w, h, px.to_vec(), max);
-        let engine = OcrEngine::TryCreateFromUserProfileLanguages()?;
-        let writer = DataWriter::new()?;
-        writer.WriteBytes(&px)?;
-        let bmp = SoftwareBitmap::CreateCopyFromBuffer(&writer.DetachBuffer()?, BitmapPixelFormat::Bgra8, w, h)?;
-        let res = engine.RecognizeAsync(&bmp)?.join()?;
-        res.Lines()?.into_iter().map(|l| l.Text().map(|t| t.to_string_lossy())).collect()
-    };
-    run().map_err(|e| format!("Windows OCR failed: {}", e.message()))
+/// Scan worker: own std::thread (one OCR engine), every ~3 s. See the scan agent brief.
+pub fn start(_app: AppHandle) {
+    todo!("scan agent")
 }
 
 // ---- commands ----
@@ -241,7 +128,12 @@ pub fn drop_feed(limit: Option<usize>) -> Vec<DropHit> {
 #[tauri::command]
 pub async fn test_drop_scan(user_id: u64, state: State<'_, AppState>) -> Result<String, String> {
     let hwnd = clients(&state).into_iter().find(|c| c.0 == user_id).map(|c| c.2).ok_or("This account has no Roblox window open")?;
-    let lines = tauri::async_runtime::spawn_blocking(move || scan(hwnd)).await.map_err(|e| e.to_string())??;
+    let lines = tauri::async_runtime::spawn_blocking(move || {
+        let f = capture::capture(hwnd)?;
+        capture::Ocr::new()?.read(&f)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(lines.join("\n"))
 }
 
@@ -296,7 +188,7 @@ mod tests {
     fn feed_keeps_newest_100() {
         let mut f = Feed::new();
         for i in 0..150 {
-            f.push(DropHit { ts: i, user_id: 1, name: "a".into(), place_id: 1, keyword: "k".into(), text: String::new() });
+            f.push(DropHit { ts: i, user_id: 1, name: "a".into(), place_id: 1, item: "k".into(), tier: String::new(), text: String::new(), shot: None });
         }
         let r = f.recent(500);
         assert_eq!((r.len(), r[0].ts, r[99].ts), (100, 149, 50));
@@ -308,21 +200,5 @@ mod tests {
         assert_eq!(place_of(&LaunchTarget::Private { place_id: 8, link_code: "x".into() }), Some(8));
         assert_eq!(place_of(&LaunchTarget::Follow { user_id: 1 }), None);
         assert_eq!(place_of(&LaunchTarget::Home), None);
-    }
-
-    /// Real capture + OCR on whatever window is in front: `cargo test --lib -- --ignored ocr_foreground`.
-    #[test]
-    #[ignore]
-    fn ocr_foreground() {
-        let h = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as isize;
-        let lines = scan(h).unwrap();
-        println!("{} lines: {:?}", lines.len(), lines.iter().take(5).collect::<Vec<_>>());
-        assert!(!lines.is_empty());
-    }
-
-    #[test]
-    fn shrink_halves_to_fit() {
-        let (w, h, px) = shrink(10, 4, vec![9; 10 * 4 * 4], 4);
-        assert_eq!((w, h, px.len()), (2, 1, 2 * 4));
     }
 }
