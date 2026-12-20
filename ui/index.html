@@ -6,6 +6,7 @@
 <title>Krab's Account Manager</title>
 <link rel="icon" href="img/logo.png">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="themes.css">
 </head>
 <body>
 <div class="bg" aria-hidden="true"></div>
@@ -84,7 +85,9 @@
         <label class="sw"><input id="sameSrv" type="checkbox"><i class="knob"></i><span>Same server <small>all selected accounts join one public server</small></span></label>
         <div class="fr"><input id="friend" type="text" placeholder="Join a friend (Roblox username)" aria-label="Join a friend (Roblox username)" aria-describedby="friendHelp" maxlength="40" autocomplete="off"><small id="friendHelp" class="muted" hidden>The place below is ignored while a friend is set.</small></div>
       </div>
+      <div id="placePrev" class="pprev" hidden><i class="gico"></i><b></b><span></span></div>
       <input id="place" class="iplace" type="text" placeholder="Place ID, game or private server link (optional)" aria-label="Place ID, game link or private server link">
+      <button id="srvBtn" class="btn" type="button" title="Browse servers" disabled><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h.01M7 17h.01"/></svg><span class="lbl">Servers</span></button>
       <button id="optBtn" class="btn" type="button" title="Launch options" aria-expanded="false" aria-controls="optRow"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span class="lbl">Options</span><i class="pip" hidden></i></button>
       <button id="starBtn" class="btn" type="button" title="Save this place as a game"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg><span class="lbl">Save game</span></button>
       <button id="launchBtn" class="btn primary big" type="button"><svg class="ic fill" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg><span class="lbl">Launch selected</span></button>
@@ -161,9 +164,25 @@
     <div class="fl"><span id="edColL">Colour</span><div id="edCol" class="sws" role="radiogroup" aria-labelledby="edColL"></div></div>
     <div class="row"><button id="edCancel" class="btn" type="button"><span class="lbl">Cancel</span></button><button id="edSave" class="btn primary" type="button"><span class="lbl">Save</span></button></div>
   </div>
+  <div id="srvModal" class="mback" hidden>
+    <div class="mdl glass" role="dialog" aria-modal="true" aria-labelledby="srvTitle">
+      <div class="mh">
+        <i id="srvIco" class="gico lg"></i>
+        <div class="who"><p class="eyebrow">Server browser</p><h3 id="srvTitle"></h3></div>
+        <button id="srvRef" class="btn sq" type="button" title="Refresh" aria-label="Refresh servers"><span class="lbl"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.5-4.5M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5M20 20v-4h-4"/></svg></span></button>
+        <button id="srvX" class="btn sq" type="button" title="Close (Esc)" aria-label="Close"><span class="lbl"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></span></button>
+      </div>
+      <div class="mtool" role="group" aria-label="Sort servers"><button id="srvBig" class="chip" type="button" aria-pressed="true">Biggest first</button><button id="srvSmall" class="chip" type="button" aria-pressed="false">Smallest first</button></div>
+      <p id="srvErr" class="err" role="alert"></p>
+      <div id="srvList" class="srvl"></div>
+      <p id="srvEmpty" class="muted gempty" hidden>No public servers found.</p>
+      <button id="srvMore" class="btn" type="button" hidden><span class="lbl">Load more</span></button>
+    </div>
+  </div>
 </div>
 
 <div id="toasts" class="toasts" aria-live="polite"></div>
 <script src="app.js"></script>
+<script src="themes.js"></script>
 </body>
 </html>

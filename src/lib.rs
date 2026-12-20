@@ -7,6 +7,9 @@ mod servers;
 #[allow(dead_code)] // format() is for display only
 mod hotkeys;
 mod rejoin;
+mod thumbs;
+#[allow(dead_code)]
+mod history;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -305,6 +308,128 @@ async fn account_status(user_ids: Vec<u64>, state: State<'_, AppState>) -> Resul
     Ok(out)
 }
 
+/// Server browser: one page of a game's public servers (biggest first, or smallest first).
+#[tauri::command]
+async fn list_servers(
+    place: String,
+    cursor: Option<String>,
+    small_first: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<servers::ServerPage, String> {
+    let place_id = roblox::parse_place_id(&place)?.ok_or("Enter a game first")?;
+    servers::list_servers(&state.client, place_id, cursor.as_deref(), small_first.unwrap_or(false))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Headshot image URLs (rbxcdn) for accounts: [(user_id, url)].
+#[tauri::command]
+async fn avatars(user_ids: Vec<u64>, state: State<'_, AppState>) -> Result<Vec<(u64, String)>, String> {
+    thumbs::avatars(&state.client, &user_ids).await.map_err(|e| e.to_string())
+}
+
+/// Name + icon for saved games; entries that aren't a place id or game link are skipped.
+#[tauri::command]
+async fn game_info(places: Vec<String>, state: State<'_, AppState>) -> Result<Vec<thumbs::GameInfo>, String> {
+    let ids: Vec<u64> = places.iter().filter_map(|p| roblox::parse_place_id(p).ok().flatten()).collect();
+    thumbs::games(&state.client, &ids).await.map_err(|e| e.to_string())
+}
+
+#[derive(Serialize, Deserialize)]
+struct ExportAccount {
+    user_id: u64,
+    name: String,
+    #[serde(default)]
+    group: String,
+    #[serde(default)]
+    note: String,
+    #[serde(default)]
+    color: String,
+}
+
+/// Backup file: account labels + settings. Never logins/cookies.
+#[derive(Serialize, Deserialize)]
+struct ExportFile {
+    app: String,
+    version: u32,
+    accounts: Vec<ExportAccount>,
+    settings: settings::Settings,
+}
+
+#[tauri::command]
+fn export_data(state: State<'_, AppState>) -> Result<String, String> {
+    let s = state.session.lock().map_err(|e| e.to_string())?;
+    unlocked(&s)?;
+    let file = ExportFile {
+        app: "krabs-account-manager".into(),
+        version: 1,
+        accounts: s
+            .accounts
+            .iter()
+            .map(|a| ExportAccount {
+                user_id: a.user_id,
+                name: a.name.clone(),
+                group: a.group.clone(),
+                note: a.note.clone(),
+                color: a.color.clone(),
+            })
+            .collect(),
+        settings: settings::load(&settings::settings_file()),
+    };
+    serde_json::to_string_pretty(&file).map_err(|e| e.to_string())
+}
+
+/// Applies a backup: labels go onto accounts already added here (matched by user id); saved games,
+/// private servers and groups are merged in; other settings are taken from the file.
+/// Returns (accounts, how many accounts matched, how many in the file).
+#[tauri::command]
+fn import_data(json: String, state: State<'_, AppState>) -> Result<(Vec<PublicAccount>, usize, usize), String> {
+    if json.len() > 2_000_000 {
+        return Err("File too big".into());
+    }
+    let file: ExportFile = serde_json::from_str(&json).map_err(|_| "Not a Krab's Account Manager backup")?;
+    if file.app != "krabs-account-manager" {
+        return Err("Not a Krab's Account Manager backup".into());
+    }
+    let mut s = state.session.lock().map_err(|e| e.to_string())?;
+    unlocked(&s)?;
+    let mut matched = 0;
+    for e in &file.accounts {
+        if let Some(a) = s.accounts.iter_mut().find(|a| a.user_id == e.user_id) {
+            let ok_color = e.color.is_empty()
+                || (e.color.len() == 7 && e.color.starts_with('#') && e.color[1..].chars().all(|c| c.is_ascii_hexdigit()));
+            a.group = e.group.trim().chars().take(40).collect();
+            a.note = e.note.trim().chars().take(300).collect();
+            a.color = if ok_color { e.color.clone() } else { String::new() };
+            matched += 1;
+        }
+    }
+    if s.can_save {
+        let pw = s.password.clone().unwrap_or_default();
+        store::save_accounts(&s.accounts, &pw, &store::accounts_file()).map_err(|e| e.to_string())?;
+    }
+    let path = settings::settings_file();
+    let cur = settings::load(&path);
+    let mut new = file.settings;
+    new.games.extend(cur.games);
+    new.private_servers.extend(cur.private_servers);
+    new.groups.extend(cur.groups);
+    if new.hotkeys.is_empty() {
+        new.hotkeys = cur.hotkeys; // an old/odd backup must not wipe the user's hotkeys
+    }
+    settings::clean(&mut new); // dedups (first wins = the file's), caps, validates
+    settings::save(&new, &path)?;
+    let out = (publics(&s.accounts), matched, file.accounts.len());
+    drop(s);
+    if !new.auto_rejoin {
+        // same as save_settings: rejoin turned off stops watching
+        if let Ok(mut r) = state.rejoin.lock() {
+            *r = rejoin::Rejoiner::new();
+        }
+    }
+    Ok(out)
+}
+
 /// Turns the launch box into a target: friend to follow, private server link, place (optionally one shared
 /// public server for all `need` accounts), or the Roblox home screen.
 async fn resolve_target(
@@ -314,8 +439,18 @@ async fn resolve_target(
     same_server: bool,
     need: u32,
     follow: &str,
+    job_id: &str,
 ) -> Result<roblox::LaunchTarget, String> {
     use roblox::LaunchTarget as T;
+    let job_id = job_id.trim();
+    if !job_id.is_empty() {
+        // a server picked in the server browser
+        if job_id.len() > 64 || !job_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+            return Err("Bad server id".into());
+        }
+        let place_id = roblox::parse_place_id(place)?.ok_or("Pick a game first")?;
+        return Ok(T::Server { place_id, job_id: job_id.to_string() });
+    }
     let follow = follow.trim();
     if !follow.is_empty() {
         let id = servers::user_id_by_name(&state.client, follow).await.map_err(|e| e.to_string())?;
@@ -372,6 +507,7 @@ async fn launch_accounts(
     place: String,
     same_server: Option<bool>,
     follow: Option<String>,
+    job_id: Option<String>,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, String> {
@@ -386,7 +522,10 @@ async fn launch_accounts(
     let Some(first) = picked.first() else { return Ok(Vec::new()) };
     let _ = app.emit("status", "Finding the server…");
     let follow = follow.unwrap_or_default();
-    let target = resolve_target(&state, &first.cookie, &place, same_server.unwrap_or(false), picked.len() as u32, &follow).await?;
+    let job_id = job_id.unwrap_or_default();
+    let target =
+        resolve_target(&state, &first.cookie, &place, same_server.unwrap_or(false), picked.len() as u32, &follow, &job_id)
+            .await?;
     let st0 = settings::load(&settings::settings_file());
     let mut errors = Vec::new();
     let mut last_start: Option<Instant> = None;
@@ -821,7 +960,12 @@ pub fn run() {
             install_update,
             update_account,
             account_status,
-            apply_hotkeys
+            apply_hotkeys,
+            list_servers,
+            avatars,
+            game_info,
+            export_data,
+            import_data
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

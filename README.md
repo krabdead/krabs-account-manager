@@ -19,6 +19,10 @@ Not affiliated with or endorsed by Roblox Corporation.
 - Groups, notes and colours for accounts
 - Auto-rejoin when a client crashes
 - Global hotkeys
+- Server browser: pick a public server (players, ping) and send accounts there
+- Real Roblox avatars for accounts and icons for saved games
+- Themes: Obsidian, Crimson, Ocean, Emerald, Gold, plus a darker mode
+- Backup export/import of labels and settings (logins are never in the file)
 - Automatic updates from this repository's releases (signed)
 
 ## Safety

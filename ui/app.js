@@ -110,6 +110,7 @@ $('lockForm').addEventListener('submit', async (e) => {
   $('lock').hidden = true;
   $('app').hidden = false;
   render();
+  loadAvatars();
   loadSettings();
   refreshStatus();
   if (res.warning) toast(res.warning, 'error');
@@ -120,6 +121,36 @@ function initials(a) {
   const w = (a.display_name || a.name || '?').trim().split(/\s+/);
   return ((w.length > 1 ? w[0][0] + w[1][0] : w[0].slice(0, 2)) || '?').toUpperCase();
 }
+
+// ---- thumbnails: URLs come only from the backend (https://*.rbxcdn.com); on a load error the initials/placeholder stay ----
+const avCache = new Map(), gameCache = new Map(), gameTried = new Set();
+function withImg(host, url, cls) {
+  if (!url) return;
+  const im = new Image();
+  im.alt = '';
+  if (cls) im.className = cls;
+  im.onload = () => host.replaceChildren(im);
+  im.src = url;
+}
+const placeIdOf = (s) => { const m = /^\s*(\d{1,19})\s*$/.exec(s) || /\/games\/(\d+)/.exec(s) || /[?&]placeId=(\d+)/i.exec(s); return m ? m[1] : ''; };
+async function loadAvatars() {
+  if (!accounts.length) return;
+  try {
+    for (const [id, url] of await invoke('avatars', { userIds: accounts.map((a) => a.user_id) })) avCache.set(id, url);
+  } catch { return; }
+  document.querySelectorAll('[data-av]').forEach((el) => withImg(el, avCache.get(Number(el.dataset.av))));
+}
+// fetch name+icon for places not tried yet, then repaint everything that shows them
+async function loadGames(places) {
+  const need = places.filter((p) => placeIdOf(p) && !gameTried.has(placeIdOf(p)));
+  if (!need.length || $('app').hidden) return;
+  need.forEach((p) => gameTried.add(placeIdOf(p)));
+  try { for (const g of await invoke('game_info', { places: need })) gameCache.set(String(g.place_id), g); } catch { need.forEach((p) => gameTried.delete(placeIdOf(p))); return; }
+  renderGames();
+  paintPrev();
+  paintSrvHead();
+}
+const gameOf = (s) => gameCache.get(placeIdOf(s));
 
 const PALETTE = [['#a78bfa', 'Violet'], ['#f472b6', 'Pink'], ['#fb7185', 'Red'], ['#fb923c', 'Orange'], ['#fbbf24', 'Amber'], ['#4ade80', 'Green'], ['#22d3ee', 'Cyan'], ['#60a5fa', 'Blue']];
 const ICO = {
@@ -230,6 +261,8 @@ function render() {
     av.textContent = initials(a);
     av.setAttribute('aria-hidden', 'true');
     av.style.setProperty('--h', 250 + (Number(a.user_id) * 37) % 70); // stable per-account violet/magenta hue
+    av.dataset.av = a.user_id;
+    withImg(av, avCache.get(a.user_id));
 
     const who = document.createElement('div');
     who.className = 'who';
@@ -397,6 +430,7 @@ $('addBtn').onclick = async () => {
   if (a) {
     accounts = [...accounts.filter((x) => x.user_id !== a.user_id), a];
     render();
+    loadAvatars();
     refreshStatus();
     toast('Added ' + (a.display_name || a.name), 'ok');
   }
@@ -436,6 +470,8 @@ $('lockNav').onclick = async () => {
   stopDash(); // windows sit above the page: release them before the lock screen
   await run($('lockNav'), 'Locking…', () => invoke('lock'));
   accounts = [];
+  avCache.clear(); gameCache.clear(); gameTried.clear();
+  closeSrv(false);
   statusMap.clear();
   groupFilter = '';
   closeEdit(false);
@@ -443,7 +479,7 @@ $('lockNav').onclick = async () => {
   showLock();
 };
 
-async function doLaunch(btn, offer) {
+async function doLaunch(btn, offer, jobId) {
   if (!selected.size) {
     return offer ? toast('Select accounts on the Accounts page first.', 'error', { label: 'Go to Accounts', fn: () => showPage('acc') })
       : toast('Select an account first.', 'error');
@@ -451,7 +487,7 @@ async function doLaunch(btn, offer) {
   const place = $('place').value.trim(); // backend takes a String; '' = no place
   const ids = accounts.filter((a) => selected.has(a.user_id)).map((a) => a.user_id);
   const follow = $('friend').value.trim().replace(/^@/, '');
-  const errs = await run(btn, 'Launching…', () => invoke('launch_accounts', { userIds: ids, place, sameServer: $('sameSrv').checked, follow }));
+  const errs = await run(btn, 'Launching…', () => invoke('launch_accounts', { userIds: ids, place, sameServer: $('sameSrv').checked, follow, ...(jobId ? { jobId } : {}) }));
   try { settings = await invoke('get_settings'); applySettings(); } catch {}
   if (!errs) return;
   if (errs.length) toast(errs.join('\n'), 'error');
@@ -467,6 +503,8 @@ function syncOpts() {
   const f = $('friend').value.trim().replace(/^@/, '');
   $('optBtn').querySelector('.pip').hidden = !($('sameSrv').checked || f);
   $('place').disabled = $('starBtn').disabled = !!f;
+  syncSrv();
+  paintPrev();
   $('place').placeholder = f ? `Joining ${f} — place is ignored` : PLACE_PH;
   $('friendHelp').hidden = !f;
   document.querySelector('.bar').classList.toggle('follow', !!f);
@@ -584,7 +622,12 @@ function dashRender() {
       rj.setAttribute('aria-label', rj.title);
       rj.append(icon(bad ? ICO.warn : ICO.loop));
     }
-    h.append(...[dot, who, rj].filter(Boolean),
+    const acc = c.user_id != null && accounts.find((a) => a.user_id === c.user_id), tav = document.createElement('div');
+    tav.className = 'av sm';
+    tav.setAttribute('aria-hidden', 'true');
+    tav.textContent = acc ? initials(acc) : '?';
+    if (acc) { tav.dataset.av = acc.user_id; withImg(tav, avCache.get(acc.user_id)); }
+    h.append(...[dot, tav, who, rj].filter(Boolean),
       tbtn('Focus window', IC.focus, 'f', () => clientCmd('focus_client', c.pid)),
       tbtn(isX ? 'Back to grid' : 'Expand', isX ? IC.collapse : IC.expand, 'e', toggle),
       tbtn(c.status === 'closed' ? 'Dismiss' : 'Close window', IC.close, 'x', () => clientCmd('close_client', c.pid)));
@@ -683,11 +726,12 @@ function applySettings() {
   syncRejoin();
   syncHotkeys();
   renderGbar();
+  loadGames(gamesOf().map((g) => g.place));
 }
 async function loadSettings() {
   try { settings = await invoke('get_settings'); } catch (e) { return toast(String(e), 'error'); }
   applySettings();
-  if (!$('place').value) $('place').value = settings.last_place || '';
+  if (!$('place').value) { $('place').value = settings.last_place || ''; markChips(); }
 }
 
 // always read fresh settings first (a launch may have changed last_place), apply `edit`, save, refresh cache + UI
@@ -744,8 +788,25 @@ $('resetBtn').onclick = async () => {
 const gamesOf = () => settings.games || [];
 function markChips() {
   const v = $('place').value.trim();
-  document.querySelectorAll('#chips .chip').forEach((c) => c.setAttribute('aria-pressed', String(!!v && c.title === v)));
+  document.querySelectorAll('#chips .chip').forEach((c) => c.setAttribute('aria-pressed', String(!!v && c.dataset.place === v)));
+  syncSrv();
+  clearTimeout(prevT);
+  paintPrev();
+  prevT = setTimeout(() => loadGames([v]), 500);
 }
+let prevT = 0;
+// small preview (icon + real name) under the launch dock when the place field holds a known game
+function paintPrev() {
+  const g = gameOf($('place').value), p = $('placePrev');
+  p.hidden = !g || !!$('friend').value.trim();
+  if (!g) return;
+  p.querySelector('b').textContent = g.name;
+  p.querySelector('span').textContent = 'Place ' + g.place_id;
+  const ic = p.querySelector('.gico');
+  ic.replaceChildren();
+  withImg(ic, g.icon);
+}
+const syncSrv = () => { $('srvBtn').disabled = !placeIdOf($('place').value) || !!$('friend').value.trim(); };
 function renderGames() {
   const g = gamesOf();
   const all = [...g.map((x) => ({ name: x.name, place: x.place })), ...(settings.private_servers || []).map((x) => ({ name: x.name, place: x.link, priv: true }))];
@@ -753,8 +814,11 @@ function renderGames() {
     const c = document.createElement('button');
     c.type = 'button';
     c.className = 'chip' + (x.priv ? ' priv' : '');
-    c.textContent = x.name;
-    c.title = x.place;
+    const g = x.priv ? null : gameOf(x.place);
+    if (g) { const ic = document.createElement('i'); ic.className = 'gico'; withImg(ic, g.icon); c.append(ic); }
+    c.append(x.name);
+    c.dataset.place = x.place;
+    c.title = g ? `${g.name} (${x.place})` : x.place;
     c.onclick = () => { $('friend').value = ''; syncOpts(); $('place').value = x.place; markChips(); };
     return c;
   }));
@@ -797,6 +861,100 @@ $('nameRow').addEventListener('submit', async (e) => {
   if (await saveSettings($('gameOk'), 'Saving…', (c) => ({ ...c, games: [...(c.games || []), { name, place }] }), 'Saved ' + name + '.')) closeName();
 });
 
+// ---- server browser ----
+const srv = { place: '', cursor: null, small: false, token: 0, loading: false };
+function paintSrvHead() {
+  if ($('srvModal').hidden) return;
+  const g = gameOf(srv.place);
+  $('srvTitle').textContent = g ? g.name : 'Place ' + placeIdOf(srv.place);
+  $('srvIco').replaceChildren();
+  withImg($('srvIco'), g?.icon);
+}
+async function loadServers(more) {
+  const tok = ++srv.token;
+  srv.loading = true;
+  $('srvRef').classList.add('busy');
+  $('srvMore').disabled = true;
+  $('srvErr').textContent = '';
+  if (!more) { $('srvList').replaceChildren(); $('srvEmpty').hidden = true; $('srvMore').hidden = true; srv.cursor = null; }
+  $('srvList').setAttribute('aria-busy', 'true');
+  try {
+    const r = await invoke('list_servers', { place: srv.place, cursor: more ? srv.cursor : null, smallFirst: srv.small });
+    if (tok !== srv.token) return;
+    srv.cursor = r.next_cursor || null;
+    $('srvList').append(...r.servers.map(srvRow));
+    $('srvEmpty').hidden = !!$('srvList').children.length;
+  } catch (e) {
+    if (tok === srv.token) $('srvErr').textContent = String(e);
+  } finally {
+    if (tok === srv.token) {
+      srv.loading = false;
+      $('srvRef').classList.remove('busy');
+      $('srvList').removeAttribute('aria-busy');
+      $('srvMore').hidden = !srv.cursor;
+      $('srvMore').disabled = false;
+    }
+  }
+}
+function srvRow(s) {
+  const row = document.createElement('div'), pl = document.createElement('div'), bar = document.createElement('i'), fill = document.createElement('i'), n = document.createElement('b');
+  row.className = 'srow';
+  pl.className = 'pl';
+  bar.className = 'pbar';
+  fill.style.width = Math.min(100, s.max_players ? (100 * s.playing) / s.max_players : 0) + '%';
+  bar.append(fill);
+  n.textContent = `${s.playing}/${s.max_players}`;
+  pl.append(n, bar);
+  const stat = (v, u, cls) => { const e = document.createElement('span'); e.className = 'ms ' + cls; e.textContent = v == null ? '—' : Math.round(v) + ' ' + u; return e; };
+  const j = document.createElement('button');
+  j.type = 'button';
+  j.className = 'btn primary';
+  j.textContent = 'Join with selected';
+  j.title = 'Server ' + s.id;
+  j.onclick = () => { closeSrv(false); doLaunch($('launchBtn'), false, s.id); };
+  row.append(pl, stat(s.ping, 'ms', 'p'), stat(s.fps, 'fps', 'f'), j);
+  return row;
+}
+function openSrv() {
+  if ($('srvBtn').disabled) return;
+  srv.place = $('place').value.trim();
+  $('srvModal').hidden = false;
+  paintSrvHead();
+  loadGames([srv.place]);
+  loadServers(false);
+  $('srvX').focus();
+}
+function closeSrv(refocus) {
+  if ($('srvModal').hidden) return;
+  $('srvModal').hidden = true;
+  srv.token++;
+  if (refocus && $('srvBtn').isConnected) $('srvBtn').focus();
+}
+function srvSort(small) {
+  srv.small = small;
+  $('srvBig').setAttribute('aria-pressed', String(!small));
+  $('srvSmall').setAttribute('aria-pressed', String(small));
+  loadServers(false);
+}
+$('srvBtn').onclick = openSrv;
+$('srvX').onclick = () => closeSrv(true);
+$('srvModal').addEventListener('pointerdown', (e) => { if (e.target === $('srvModal')) closeSrv(true); });
+$('srvBig').onclick = () => srvSort(false);
+$('srvSmall').onclick = () => srvSort(true);
+$('srvRef').onclick = () => loadServers(false);
+$('srvMore').onclick = () => loadServers(true);
+$('srvModal').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSrv(true); }
+  else if (e.key === 'Tab') { // focus trap
+    const f = [...$('srvModal').querySelectorAll('button:not(:disabled):not([hidden])')];
+    if (!f.length) return;
+    const first = f[0], last = f[f.length - 1];
+    if (!$('srvModal').contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+});
+
 // ---- auto-rejoin ----
 function buildRejoin() {
   const box = $('rjBox');
@@ -812,7 +970,13 @@ function buildRejoin() {
     who.className = 'who';
     b.textContent = a.display_name || a.name;
     who.append(b);
-    lab.append(cb, bx, who);
+    const rav = document.createElement('div');
+    rav.className = 'av sm';
+    rav.setAttribute('aria-hidden', 'true');
+    rav.textContent = initials(a);
+    rav.dataset.av = a.user_id;
+    withImg(rav, avCache.get(a.user_id));
+    lab.append(cb, bx, rav, who);
     cb.onchange = async () => {
       const on = cb.checked;
       const ok = await saveSettings(null, 'Saving…', (c) => ({ ...c, rejoin_accounts: on ? [...new Set([...(c.rejoin_accounts || []), a.user_id])] : (c.rejoin_accounts || []).filter((x) => x !== a.user_id) }));

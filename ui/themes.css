@@ -1,0 +1,67 @@
+/* Themes + backup card. Generated from a template (scratchpad/th/t.css); overrides style.css via body[data-theme]. Obsidian = the untouched default look. */
+body{--th:262}
+body[data-theme=crimson]{--th:346;--hr:84deg;--ps:78%;--p1:52%;--p2:42%;--p3:33%}
+body[data-theme=ocean]{--th:205;--hr:-57deg;--ps:85%;--p1:40%;--p2:33%;--p3:26%}
+body[data-theme=emerald]{--th:152;--hr:-110deg;--ps:80%;--p1:30%;--p2:25%;--p3:19%}
+body[data-theme=gold]{--th:40;--hr:138deg;--ps:92%;--p1:34%;--p2:28%;--p3:22%}
+
+body[data-theme]:not([data-theme=obsidian]){--bg:hsl(var(--th) 50% 4%);--text:hsl(var(--th) 100% 97%);--muted:hsl(var(--th) 24% 76%);--dim:hsl(var(--th) 20% 67%);
+  --acc:hsl(var(--th) 92% 76%);--acc2:hsl(calc(var(--th) + 12) 95% 73%);--ring:hsl(var(--th) 100% 88%);
+  --line:hsl(var(--th) 100% 86%/.12);--line2:hsl(var(--th) 100% 86%/.24);--line3:hsl(var(--th) 100% 88%/.45);--hi:hsl(var(--th) 100% 93%/.09);
+  --pri:linear-gradient(135deg,hsl(var(--th) var(--ps) var(--p1)) 0%,hsl(var(--th) var(--ps) var(--p2)) 48%,hsl(var(--th) var(--ps) var(--p3)) 100%);
+  --glass:linear-gradient(165deg,hsl(var(--th) 44% 14%/.68),hsl(var(--th) 50% 7%/.8));
+  --card:linear-gradient(165deg,hsl(var(--th) 44% 15%/.74),hsl(var(--th) 50% 8%/.86))}
+body[data-theme]:not([data-theme=obsidian]) .bg{background:radial-gradient(70% 60% at 12% 8%,hsl(var(--th) 70% 30%/.5),transparent 70%),radial-gradient(60% 60% at 92% 100%,hsl(calc(var(--th) + 20) 70% 28%/.32),transparent 70%),linear-gradient(150deg,hsl(var(--th) 50% 10%),hsl(var(--th) 55% 4%) 55%,hsl(var(--th) 50% 6%))}
+body[data-theme]:not([data-theme=obsidian]) .bg::before{background:radial-gradient(60% 50% at 30% 15%,hsl(var(--th) 90% 66%/.18),transparent 70%),radial-gradient(50% 45% at 85% 90%,hsl(calc(var(--th) + 20) 90% 55%/.12),transparent 70%)}
+body[data-theme]:not([data-theme=obsidian]) input[type=text]:focus,body[data-theme]:not([data-theme=obsidian]) input[type=password]:focus,body[data-theme]:not([data-theme=obsidian]) textarea:focus,body[data-theme]:not([data-theme=obsidian]) .kc.cap{box-shadow:0 0 0 3px hsl(var(--th) 92% 76%/.28)}
+body[data-theme]:not([data-theme=obsidian]) .btn.primary{box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 8px 22px -8px hsl(var(--th) 90% 62%/.85)}
+body[data-theme]:not([data-theme=obsidian]) .btn.primary:hover:not(:disabled){box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 10px 28px -8px hsl(var(--th) 90% 62%/.95)}
+body[data-theme]:not([data-theme=obsidian]) .lockart .mark,body[data-theme]:not([data-theme=obsidian]) .brand .logo,body[data-theme]:not([data-theme=obsidian]) .logo.big{filter:hue-rotate(var(--hr)) drop-shadow(0 0 24px hsl(var(--th) 90% 62%/.5))}
+body[data-theme]:not([data-theme=obsidian]) .empty::before{filter:hue-rotate(var(--hr))}
+body[data-theme]:not([data-theme=obsidian]) .lockart .word{background:linear-gradient(100deg,#fff 10%,hsl(var(--th) 100% 90%) 55%,hsl(var(--th) 90% 75%));-webkit-background-clip:text;background-clip:text}
+body[data-theme]:not([data-theme=obsidian]) .ttl h2{background:linear-gradient(100deg,#fff 20%,hsl(var(--th) 100% 89%));-webkit-background-clip:text;background-clip:text}
+body[data-theme]:not([data-theme=obsidian]) .feats svg,body[data-theme]:not([data-theme=obsidian]) .gc{background:hsl(var(--th) 90% 66%/.16)}
+body[data-theme]:not([data-theme=obsidian]) .feats svg{stroke:hsl(var(--th) 100% 86%)}
+body[data-theme]:not([data-theme=obsidian]) .gc{color:hsl(var(--th) 100% 91%)}
+body[data-theme]:not([data-theme=obsidian]) .card{box-shadow:inset 0 1px 0 var(--hi),0 30px 80px -20px rgba(0,0,0,.9),0 0 80px -20px hsl(var(--th) 90% 62%/.45)}
+body[data-theme]:not([data-theme=obsidian]) .nav:hover:not(:disabled),body[data-theme]:not([data-theme=obsidian]) .ed:hover:not(:disabled),body[data-theme]:not([data-theme=obsidian]) .tb:hover{background:hsl(var(--th) 92% 76%/.14)}
+body[data-theme]:not([data-theme=obsidian]) .nav.active{background:linear-gradient(90deg,hsl(var(--th) 90% 62%/.26),hsl(var(--th) 90% 62%/.05))}
+body[data-theme]:not([data-theme=obsidian]) .nav.active svg,body[data-theme]:not([data-theme=obsidian]) .si{color:hsl(var(--th) 100% 88%)}
+body[data-theme]:not([data-theme=obsidian]) .nav.active::before{background:linear-gradient(hsl(var(--th) 100% 90%),hsl(calc(var(--th) + 10) 90% 62%));box-shadow:0 0 12px hsl(var(--th) 90% 62%)}
+body[data-theme]:not([data-theme=obsidian]) .acc:hover{box-shadow:inset 0 1px 0 var(--hi),0 12px 28px -12px hsl(var(--th) 80% 55%/.6)}
+body[data-theme]:not([data-theme=obsidian]) .acc.sel{background:linear-gradient(165deg,hsl(var(--th) 50% 22%/.92),hsl(var(--th) 55% 10%/.94)) padding-box,linear-gradient(130deg,hsl(var(--th) 95% 85%),hsl(var(--th) 85% 55%) 45%,hsl(calc(var(--th) + 10) 95% 72%)) border-box;
+  box-shadow:inset 0 1px 0 var(--hi),0 12px 30px -12px hsl(var(--th) 90% 62%/.7)}
+body[data-theme]:not([data-theme=obsidian]) .acc.sel .av{box-shadow:0 0 0 2px hsl(var(--th) 50% 12%),0 0 0 3.5px hsl(var(--th) 100% 82%),0 0 16px hsl(var(--th) 90% 62%/.6)}
+body[data-theme]:not([data-theme=obsidian]) .chip[aria-pressed=true]{box-shadow:0 4px 14px -4px hsl(var(--th) 90% 62%/.8)}
+body[data-theme]:not([data-theme=obsidian]) .pop{background:linear-gradient(165deg,hsl(var(--th) 40% 17%/.97),hsl(var(--th) 50% 9%/.98));box-shadow:inset 0 1px 0 var(--hi),0 24px 60px -12px rgba(0,0,0,.9),0 0 40px -12px hsl(var(--th) 90% 62%/.5)}
+body[data-theme]:not([data-theme=obsidian]) .toast{background:linear-gradient(165deg,hsl(var(--th) 40% 17%/.96),hsl(var(--th) 50% 10%/.97))}
+body[data-theme]:not([data-theme=obsidian]) .toast .act{color:hsl(var(--th) 100% 90%)}
+body[data-theme]:not([data-theme=obsidian]) .tile{background:hsl(var(--th) 50% 7%)}
+body[data-theme]:not([data-theme=obsidian]) .th{background:linear-gradient(180deg,hsl(var(--th) 45% 16%),hsl(var(--th) 50% 11%))}
+body[data-theme]:not([data-theme=obsidian]) .tbody{background:hsl(var(--th) 40% 3%)}
+body[data-theme]:not([data-theme=obsidian]) .si{background:linear-gradient(160deg,hsl(var(--th) 90% 62%/.28),hsl(var(--th) 90% 62%/.08))}
+body[data-theme]:not([data-theme=obsidian]) .sw input:checked+.knob{box-shadow:0 0 14px -2px hsl(var(--th) 90% 62%/.7)}
+body[data-theme]:not([data-theme=obsidian]) .check input:checked+.box{box-shadow:0 0 12px hsl(var(--th) 90% 62%/.6)}
+body[data-theme]:not([data-theme=obsidian]) .box{border-color:hsl(var(--th) 35% 62%)}
+body[data-theme]:not([data-theme=obsidian]) ::-webkit-scrollbar-thumb{background:hsl(var(--th) 92% 76%/.28)}
+body[data-theme]:not([data-theme=obsidian]) ::-webkit-scrollbar-thumb:hover{background-color:hsl(var(--th) 92% 76%/.45)}
+
+/* darker: deeper background, softer glow (all themes) */
+body[data-darker][data-theme]{--bg:hsl(var(--th) 50% 2%);
+  --glass:linear-gradient(165deg,hsl(var(--th) 40% 8%/.82),hsl(var(--th) 45% 4%/.9));
+  --card:linear-gradient(165deg,hsl(var(--th) 40% 9%/.84),hsl(var(--th) 45% 5%/.92))}
+body[data-darker] .bg{filter:brightness(.5)}
+body[data-darker] .bg::before{animation:none;opacity:.25}
+body[data-darker] .card{box-shadow:inset 0 1px 0 var(--hi),0 30px 80px -20px #000}
+body[data-darker] .btn.primary,body[data-darker] .chip[aria-pressed=true],body[data-darker] .acc.sel{box-shadow:inset 0 1px 0 rgba(255,255,255,.2),0 4px 12px -8px rgba(0,0,0,.9)}
+
+/* settings cards */
+.tsw{display:grid;grid-template-columns:repeat(auto-fill,minmax(80px,1fr));gap:8px}
+.tsb{display:flex;flex-direction:column;align-items:center;gap:7px;padding:10px 6px 8px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.03);color:var(--muted);font:inherit;font-size:12.5px;font-weight:500;cursor:pointer;transition:border-color .18s,background-color .18s,color .18s}
+.tsb i{width:30px;height:30px;border-radius:50%;background:linear-gradient(135deg,hsl(var(--h) 85% 66%),hsl(var(--h) 75% 36%));box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 0 0 1px rgba(255,255,255,.18)}
+.tsb:hover{border-color:var(--line3);color:var(--text)}
+.tsb[aria-checked=true]{color:var(--text);border-color:var(--acc);background:rgba(255,255,255,.07);box-shadow:0 0 0 1px var(--acc)}
+.tsb[aria-checked=true] i{box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 0 0 2px var(--bg),0 0 0 4px var(--acc)}
+.bk{display:flex;gap:8px;flex-wrap:wrap}
+.bk .btn{flex:1 1 110px}
+.bknote{font-size:12px}

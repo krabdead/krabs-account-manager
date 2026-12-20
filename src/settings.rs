@@ -20,6 +20,22 @@ pub struct Settings {
     /// "" = default (obsidian).
     pub theme: String,
     pub darker: bool,
+    pub presets: Vec<Preset>,
+    /// Seconds between launching accounts (clamped 10..=120).
+    pub launch_delay_secs: u32,
+    pub start_with_windows: bool,
+    pub start_minimized: bool,
+    pub close_to_tray: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Preset {
+    pub name: String,
+    pub user_ids: Vec<u64>,
+    pub place: String,
+    pub same_server: bool,
+    pub follow: String,
 }
 
 pub const THEMES: [&str; 6] = ["", "obsidian", "crimson", "ocean", "emerald", "gold"];
@@ -59,6 +75,11 @@ impl Default for Settings {
             groups: vec![],
             theme: String::new(),
             darker: false,
+            presets: vec![],
+            launch_delay_secs: 18,
+            start_with_windows: false,
+            start_minimized: false,
+            close_to_tray: false,
         }
     }
 }
@@ -99,6 +120,19 @@ pub fn clean(s: &mut Settings) {
     if !THEMES.contains(&s.theme.as_str()) {
         s.theme.clear();
     }
+    for p in &mut s.presets {
+        p.user_ids.sort_unstable();
+        p.user_ids.dedup();
+        p.place = p.place.trim().chars().take(300).collect();
+        p.follow = p.follow.trim().chars().take(300).collect();
+    }
+    let mut seen = std::collections::HashSet::new();
+    s.presets.retain_mut(|p| {
+        p.name = p.name.trim().to_string();
+        !p.name.is_empty() && seen.insert(p.name.to_lowercase())
+    });
+    s.presets.truncate(30);
+    s.launch_delay_secs = s.launch_delay_secs.clamp(10, 120);
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -194,7 +228,25 @@ mod tests {
         assert!(!s.auto_rejoin && s.groups.is_empty() && s.private_servers.is_empty());
         assert_eq!(s.hotkeys, default_hotkeys());
         assert_eq!(s.hotkeys[0].keys, "Ctrl+Alt+Right");
+        assert!(s.presets.is_empty() && s.launch_delay_secs == 18);
+        assert!(!s.start_with_windows && !s.start_minimized && !s.close_to_tray);
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn clean_presets_and_delay() {
+        let pr = |n: &str| Preset { name: n.into(), user_ids: vec![3, 1, 3], place: format!(" {} ", "x".repeat(400)), ..Default::default() };
+        let mut s = Settings { presets: vec![pr(" A "), pr("a"), pr(" ")], launch_delay_secs: 1, ..Default::default() };
+        s.presets.extend((0..40).map(|i| pr(&format!("p{i}"))));
+        clean(&mut s);
+        assert_eq!(s.presets.len(), 30);
+        assert_eq!(s.presets[0].name, "A");
+        assert_eq!(s.presets[0].user_ids, vec![1, 3]);
+        assert_eq!(s.presets[0].place.len(), 300);
+        assert_eq!(s.launch_delay_secs, 10);
+        s.launch_delay_secs = 999;
+        clean(&mut s);
+        assert_eq!(s.launch_delay_secs, 120);
     }
 
     #[test]
