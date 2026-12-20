@@ -100,21 +100,31 @@ impl Default for DropConfig {
     }
 }
 
-pub fn file() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default();
-    base.join("RobloxAccountManager").join("drops.json")
+/// None when %APPDATA% is unset: never fall back to the working directory.
+pub fn file() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|b| PathBuf::from(b).join("RobloxAccountManager").join("drops.json"))
 }
 
-/// https, host discord.com or discordapp.com, path /api/webhooks/..., at most 200 chars.
+const NO_APPDATA: &str = "APPDATA is not set, can't save settings";
+
+/// https, a Discord host, path /api/webhooks/<digits>/<token>, at most 200 chars.
 pub fn valid_webhook(url: &str) -> bool {
-    if url.len() > 200 || url.chars().any(|c| c.is_whitespace()) {
+    if url.len() > 200 {
         return false;
     }
     let Some(rest) = url.strip_prefix("https://") else { return false };
     // exact host compare also rejects userinfo (@), ports (:) and look-alike hosts
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    matches!(host, "discord.com" | "discordapp.com")
-        && path.strip_prefix("api/webhooks/").is_some_and(|p| !p.is_empty())
+    if !matches!(host, "discord.com" | "discordapp.com" | "ptb.discord.com" | "canary.discord.com") {
+        return false;
+    }
+    let Some(p) = path.strip_prefix("api/webhooks/") else { return false };
+    // token charset also rules out whitespace, ?, #, .. and extra segments
+    let Some((id, token)) = p.split_once('/') else { return false };
+    !id.is_empty()
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && !token.is_empty()
+        && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// Case-insensitive dedupe on `key`, keeping the first, capped at `max`.
@@ -170,12 +180,15 @@ pub fn clean(c: &mut DropConfig) {
     }
 }
 
-/// Missing or corrupt file gives defaults.
+/// Missing or corrupt file gives defaults; a corrupt one is copied to .bad first so the webhook isn't lost when defaults get saved over it.
 pub fn load(path: &Path) -> DropConfig {
-    let mut c = std::fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
+    let mut c = match std::fs::read(path) {
+        Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| {
+            crate::settings::backup_bad(path);
+            DropConfig::default()
+        }),
+        Err(_) => DropConfig::default(),
+    };
     clean(&mut c);
     c
 }
@@ -190,11 +203,17 @@ pub fn save(c: &DropConfig, path: &Path) -> Result<(), String> {
     }
     let json = serde_json::to_vec_pretty(c).map_err(|e| format!("serialize: {e}"))?;
     let tmp = path.with_extension("json.tmp");
-    let mut f = std::fs::File::create(&tmp).map_err(err("create tmp"))?;
-    f.write_all(&json).map_err(err("write"))?;
-    f.sync_all().map_err(err("sync"))?;
-    drop(f);
-    std::fs::rename(&tmp, path).map_err(err("rename"))
+    let r = (|| {
+        let mut f = std::fs::File::create(&tmp).map_err(err("create tmp"))?;
+        f.write_all(&json).map_err(err("write"))?;
+        f.sync_all().map_err(err("sync"))?;
+        drop(f);
+        std::fs::rename(&tmp, path).map_err(err("rename"))
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }
 
 static CACHE: Mutex<Option<DropConfig>> = Mutex::new(None);
@@ -202,22 +221,29 @@ static CACHE: Mutex<Option<DropConfig>> = Mutex::new(None);
 static EDIT: Mutex<()> = Mutex::new(());
 
 /// Forget-password reset: deletes drops.json (it holds the webhook) and resets the cache to defaults.
-pub fn wipe() {
+/// A failed delete is returned (and the cache is kept) so the caller doesn't claim the webhook is gone.
+pub fn wipe() -> Result<(), String> {
     let _g = EDIT.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = std::fs::remove_file(file());
+    if let Some(f) = file() {
+        match std::fs::remove_file(&f) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("delete drops.json: {e}")),
+            _ => {}
+        }
+    }
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(DropConfig::default());
+    Ok(())
 }
 
 /// Cached config (loaded from `file()` on first use). Cheap enough for the 3 s scan loop.
 pub fn current() -> DropConfig {
     let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    c.get_or_insert_with(|| load(&file())).clone()
+    c.get_or_insert_with(|| file().map(|f| load(&f)).unwrap_or_default()).clone()
 }
 
 /// Cleans, saves to `file()` and refreshes the cache.
 pub fn store(mut cfg: DropConfig) -> Result<DropConfig, String> {
     clean(&mut cfg);
-    save(&cfg, &file())?;
+    save(&cfg, &file().ok_or(NO_APPDATA)?)?;
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(cfg.clone());
     Ok(cfg)
 }
@@ -286,6 +312,20 @@ mod tests {
         assert!(!valid_webhook("https://discord.com/api/webhooks/1 2"));
         assert!(!valid_webhook(&format!("{HOOK}{}", "a".repeat(200))));
         assert!(!valid_webhook(""));
+        assert!(valid_webhook("https://ptb.discord.com/api/webhooks/123/aB_-9"));
+        assert!(valid_webhook("https://canary.discord.com/api/webhooks/123/aB_-9"));
+        for bad in [
+            "https://discord.com/api/webhooks/abc/tok",
+            "https://discord.com/api/webhooks/1/tok?wait=true",
+            "https://discord.com/api/webhooks/1/tok#x",
+            "https://discord.com/api/webhooks/1/../x",
+            "https://discord.com/api/webhooks/1/tok/extra",
+            "https://discord.com/api/webhooks/1",
+            "https://discord.com/api/webhooks//tok",
+            "https://evil.discord.com/api/webhooks/1/tok",
+        ] {
+            assert!(!valid_webhook(bad), "{bad}");
+        }
     }
 
     #[test]
@@ -344,6 +384,7 @@ mod tests {
         assert_eq!(load(&p), DropConfig::default());
         std::fs::write(&p, "{not json").unwrap();
         assert_eq!(load(&p), DropConfig::default());
+        assert!(d.join("d.json.bad").exists() || std::fs::read_dir(&d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("d.json.bad")));
         std::fs::write(&p, r#"{"discord_events":["ended"]}"#).unwrap();
         let c = load(&p);
         assert_eq!(c.discord_events, ["ended"]);

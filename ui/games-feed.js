@@ -38,20 +38,20 @@
     if (!f) return;
     try {
       ac = ac || new (window.AudioContext || window.webkitAudioContext)();
-      if (ac.state === 'suspended') ac.resume();
+      if (ac.state === 'suspended') ac.resume().catch(() => {});
       f(ac.currentTime + 0.02);
     } catch { /* no audio device: ignore */ }
   };
 
   // ---- images ----
-  const imgs = new Map(); // file -> Promise<data URL>; oldest dropped past 60 (each can be MBs)
+  const imgs = new Map(); // file -> Promise<data URL>; oldest dropped past 20 (each can be MBs)
   const getImg = async (file) => {
     let p = imgs.get(file);
     if (p) { imgs.delete(file); imgs.set(file, p); } // most recently used goes last
     else {
       p = invoke('drop_image', { file }).catch(() => { imgs.delete(file); return null; });
       imgs.set(file, p);
-      while (imgs.size > 60) imgs.delete(imgs.keys().next().value);
+      while (imgs.size > 20) imgs.delete(imgs.keys().next().value);
     }
     return p;
   };
@@ -64,7 +64,8 @@
     lb.img.alt = h.item;
     lb.cap.textContent = `${h.item} · ${h.name} · ${D.gameName(h.place_id)} · ${fmtWhen(h.ts)}`;
     const i = lbI, url = await getImg(h.shot);
-    if (i === lbI && url) lb.img.src = url;
+    if (i !== lbI) return;
+    if (url) lb.img.src = url; else lb.cap.textContent += ' · Screenshot not available (file missing).';
   };
   const lbMove = (d) => { lbI = (lbI + d + lbList.length) % lbList.length; lbShow(); };
   const lbClose = () => { lb.root.hidden = true; lbBack?.focus?.(); };
@@ -143,12 +144,15 @@
   const grid = el('div', 'gfGrid'), more = el('button', 'btn', 'Show more'), sEmpty = el('p', 'muted gempty', 'No screenshots for this game yet.');
   more.onclick = () => { shown += 24; paintShots(); };
   shotBox.append(head('Screenshots', 'Captured when a drop is found.'), grid, more, sEmpty);
-  const io = 'IntersectionObserver' in window ? new IntersectionObserver((es) => es.forEach((e) => {
+  let io = null;
+  const mkIo = () => ('IntersectionObserver' in window ? new IntersectionObserver((es) => es.forEach((e) => {
     if (!e.isIntersecting) return;
     io.unobserve(e.target);
     getImg(e.target.dataset.file).then((u) => { if (u) e.target.src = u; });
-  }), { rootMargin: '200px' }) : null;
+  }), { rootMargin: '200px' }) : null);
   const paintShots = () => {
+    if (io) io.disconnect(); // old thumbs are replaced below; a fresh observer per paint, none while hidden
+    io = mkIo();
     const part = shots.slice(0, shown);
     grid.replaceChildren(...part.map((h, i) => {
       const b = el('button', 'gfShot'), im = el('img');
@@ -178,6 +182,9 @@
   // ---- reload + live events ----
   let lastSel;
   D.on((why) => {
+    if (why === 'hide' && io) { io.disconnect(); io = null; }
+    if (why === 'cfg') paintFeed(); // tier colours may have changed
+    if (why === 'reset') { rows = []; shots = []; imgs.clear(); ftok++; stok++; if (lb) lb.root.hidden = true; paintFeed(); paintShots(); }
     if (why === 'sel' || why === 'show') {
       if (why === 'sel' || lastSel !== D.sel) shown = 24;
       lastSel = D.sel;

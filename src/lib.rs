@@ -94,6 +94,10 @@ struct AppState {
     expired: Mutex<std::collections::HashSet<u64>>,
     /// pids that died within 4 s of being the foreground window = closed by the user (see quiet_loop), with when
     user_closed: Mutex<HashMap<u32, Instant>>,
+    /// account names of launched clients, so "ended" events keep the name after lock/remove (cleared on reset)
+    names: Mutex<HashMap<u64, String>>,
+    /// bumped by kill_all_roblox: a launch that started before it must not leave a client running
+    kill_gen: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Serialize, Clone)]
@@ -141,6 +145,11 @@ fn unlocked(s: &Session) -> Result<(), String> {
         return Err("Locked".into());
     }
     Ok(())
+}
+
+/// Reads for the UI return empty (not data) while locked.
+fn is_unlocked(state: &AppState) -> bool {
+    state.session.lock().is_ok_and(|s| unlocked(&s).is_ok())
 }
 
 /// Marks the session busy; clears it on drop so every exit path resets it.
@@ -227,11 +236,17 @@ fn lock(state: State<'_, AppState>) {
         s.password = None;
         s.accounts.clear();
     }
+    if let Ok(mut t) = state.targets.lock() {
+        t.clear(); // private link codes must not outlive the session
+    }
     login_watch::clear(&state);
 }
 
 #[tauri::command]
 fn expired_logins(state: State<'_, AppState>) -> Vec<u64> {
+    if !is_unlocked(&state) {
+        return Vec::new();
+    }
     let mut v: Vec<u64> = state.expired.lock().map(|s| s.iter().copied().collect()).unwrap_or_default();
     v.sort_unstable();
     v
@@ -361,6 +376,7 @@ async fn add_account(app: tauri::AppHandle, state: State<'_, AppState>) -> Resul
     let mut s = state.session.lock().map_err(|e| e.to_string())?;
     unlocked(&s)?; // locked while the login window was open
     // re-added account keeps its list position and labels; only cookie and names change
+    let uid = acct.user_id;
     let public = commit_accounts(&mut s, |list| {
         if let Some(old) = list.iter_mut().find(|a| a.user_id == acct.user_id) {
             old.name = acct.name;
@@ -373,6 +389,8 @@ async fn add_account(app: tauri::AppHandle, state: State<'_, AppState>) -> Resul
             Ok(p)
         }
     })?;
+    drop(s);
+    login_watch::forget(&state, uid); // a re-added account has a fresh cookie: clear its "expired" flag
     Ok(Some(public))
 }
 
@@ -431,6 +449,9 @@ async fn remove_account(user_id: u64, state: State<'_, AppState>) -> Result<Vec<
     }
     let out = publics(&s.accounts);
     drop(s);
+    if let Ok(mut t) = state.targets.lock() {
+        t.remove(&user_id);
+    }
     login_watch::forget(&state, user_id);
     Ok(out)
 }
@@ -675,6 +696,7 @@ async fn import_data(json: String, state: State<'_, AppState>) -> Result<(Vec<Pu
     drop(s); // settings file IO must not stall the loops waiting on the session lock
     let (new, _) = settings::update(|cur| {
         let old = std::mem::replace(cur, file.settings);
+        cur.start_with_windows = old.start_with_windows; // machine-local: a backup must not flip the Run entry
         cur.games.extend(old.games);
         cur.private_servers.extend(old.private_servers);
         cur.groups.extend(old.groups);
@@ -689,8 +711,6 @@ async fn import_data(json: String, state: State<'_, AppState>) -> Result<(Vec<Pu
         }
     }
     state.quiet.store(new.quiet_background, std::sync::atomic::Ordering::Relaxed);
-    // import already saved: a failed Run entry must not hide the result from the UI
-    let _ = set_autostart(new.start_with_windows);
     Ok(out)
 }
 
@@ -765,7 +785,9 @@ fn log_event_ex(state: &AppState, user_id: Option<u64>, name: &str, kind: &str, 
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     if let Ok(mut h) = state.history.lock() {
         h.push(history::Event { ts, user_id, name: name.to_string(), kind: kind.to_string(), detail: detail.clone(), secs, place_id });
-        let _ = h.save(&history::history_file());
+        if kind != "drop" {
+            let _ = h.save(&history::history_file()); // drops are also in the drops log: skip the per-hit fsync
+        }
     }
     if let Some(app) = state.app.get() {
         let _ = app.emit("history", ());
@@ -777,11 +799,17 @@ fn log_event_ex(state: &AppState, user_id: Option<u64>, name: &str, kind: &str, 
 
 #[tauri::command]
 fn get_history(limit: Option<usize>, state: State<'_, AppState>) -> Vec<history::Event> {
+    if !is_unlocked(&state) {
+        return Vec::new();
+    }
     state.history.lock().map(|h| h.recent(limit.unwrap_or(200).min(5000))).unwrap_or_default()
 }
 
 #[tauri::command]
 fn playtime_stats(days: Option<u32>, state: State<'_, AppState>) -> history::PlaytimeStats {
+    if !is_unlocked(&state) {
+        return Default::default();
+    }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     state.history.lock().map(|h| h.playtime(days, now)).unwrap_or_default()
 }
@@ -789,6 +817,9 @@ fn playtime_stats(days: Option<u32>, state: State<'_, AppState>) -> history::Pla
 /// user_id -> unix seconds of the latest launch/ended/closed event.
 #[tauri::command]
 fn last_played(state: State<'_, AppState>) -> std::collections::HashMap<u64, u64> {
+    if !is_unlocked(&state) {
+        return Default::default();
+    }
     state.history.lock().map(|h| h.last_played()).unwrap_or_default()
 }
 
@@ -805,7 +836,9 @@ async fn launch_one(
     a: &Account,
     target: &roblox::LaunchTarget,
     wait_secs: u32,
+    gen: u64, // kill_gen when the caller started; a "Close all" since then cancels this launch
 ) -> Result<Option<u32>, roblox::RobloxError> {
+    use std::sync::atomic::Ordering::Relaxed;
     let snapshot: Vec<u32> = grid::roblox_windows().unwrap_or_default().iter().map(|w| w.0).collect();
     roblox::launch_target(&state.client, &a.cookie, target).await?;
     if let Ok(mut r) = state.rejoin.lock() {
@@ -814,6 +847,10 @@ async fn launch_one(
     for _ in 0..wait_secs {
         tokio::time::sleep(Duration::from_secs(1)).await;
         if let Some((pid, hwnd)) = find_new_window(&snapshot, state) {
+            if state.kill_gen.load(Relaxed) != gen {
+                grid::kill_roblox(pid); // "Close all" / quit ran while this was starting
+                return Ok(None);
+            }
             if let Ok(mut c) = state.clients.lock() {
                 // drop an "adopted" entry for this pid and this account's dead (crashed) tiles
                 c.retain(|c| c.pid != pid && !(c.user_id == Some(a.user_id) && !grid::pid_alive(c.pid)));
@@ -821,6 +858,9 @@ async fn launch_one(
             }
             if let Ok(mut s) = state.sessions.lock() {
                 s.start(pid, a.user_id, roblox::place_of(target));
+            }
+            if let Ok(mut n) = state.names.lock() {
+                n.insert(a.user_id, a.name.clone());
             }
             log_event(state, Some(a.user_id), &a.name, "launch", describe(target));
             return Ok(Some(pid));
@@ -863,6 +903,7 @@ async fn launch_accounts(
     let st0 = settings::load(&settings::settings_file());
     let mut errors = Vec::new();
     let mut last_start: Option<Instant> = None;
+    let gen = state.kill_gen.load(std::sync::atomic::Ordering::Relaxed);
     for (i, a) in picked.iter().enumerate() {
         if let Some(t) = last_start {
             // quick back-to-back launches trigger Roblox's bot check more
@@ -873,7 +914,11 @@ async fn launch_accounts(
         last_start = Some(Instant::now());
         // the last account gets a longer wait since nothing else follows it
         let secs = if i + 1 == picked.len() { 30 } else { 15 };
-        match launch_one(&state, a, &target, secs).await {
+        let res = launch_one(&state, a, &target, secs, gen).await;
+        if state.kill_gen.load(std::sync::atomic::Ordering::Relaxed) != gen {
+            break; // "Close all" while launching: stop the rest
+        }
+        match res {
             Ok(Some(pid)) => {
                 // kept for every launch: the Games page reads the place from it
                 if let Ok(mut t) = state.targets.lock() {
@@ -1089,6 +1134,10 @@ async fn close_all_roblox(state: State<'_, AppState>) -> Result<usize, String> {
 
 /// Ends every Roblox client: visible ones plus tracked ones (hidden, off-page windows aren't enumerated).
 fn kill_all_roblox(state: &AppState) -> usize {
+    state.kill_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed); // cancels launches already in flight
+    if let Ok(mut t) = state.targets.lock() {
+        t.clear();
+    }
     if let Ok(mut r) = state.rejoin.lock() {
         *r = rejoin::Rejoiner::new(); // closed on purpose: stop auto-rejoin for all
     }
@@ -1110,9 +1159,9 @@ fn get_settings() -> settings::Settings {
 }
 
 #[tauri::command]
-fn save_settings(mut settings: settings::Settings, state: State<'_, AppState>) -> Result<settings::Settings, String> {
-    settings::clean(&mut settings);
-    settings::save(&settings, &settings::settings_file())?;
+fn save_settings(settings: settings::Settings, state: State<'_, AppState>) -> Result<settings::Settings, String> {
+    // update() takes the settings lock, so this can't interleave with a last_place or import write
+    let (settings, _) = settings::update(|cur| *cur = settings)?;
     if !settings.auto_rejoin {
         if let Ok(mut r) = state.rejoin.lock() {
             *r = rejoin::Rejoiner::new();
@@ -1214,12 +1263,21 @@ fn end_sessions(state: &AppState, pids: &[u32]) {
         pids.iter().filter_map(|&p| s.end(p).map(|(u, d, pl)| (p, u, d, pl))).collect()
     };
     for (_, uid, d, place) in ended {
+        // account list first, then the names kept at launch (lock, remove and quit-while-locked empty the list)
         let name = state
             .session
             .lock()
             .ok()
             .and_then(|s| s.accounts.iter().find(|a| a.user_id == uid).map(|a| a.name.clone()))
+            .or_else(|| state.names.lock().ok().and_then(|n| n.get(&uid).cloned()))
             .unwrap_or_else(|| "Roblox".into());
+        // a dead client's launch target is only needed while auto-rejoin still watches the account
+        let watched = state.rejoin.lock().is_ok_and(|r| r.watches().iter().any(|w| w.user_id == uid));
+        if !watched {
+            if let Ok(mut t) = state.targets.lock() {
+                t.remove(&uid);
+            }
+        }
         log_event_ex(state, Some(uid), &name, "ended", format!("Played {}", fmt_dur(d)), d.as_secs(), place);
     }
 }
@@ -1351,6 +1409,9 @@ async fn quiet_loop(app: tauri::AppHandle) {
         n += 1;
         let state = app.state::<AppState>();
         quiet_tick(&state, n);
+        if n % 2 == 0 {
+            session_tick(&state); // here, not in rejoin_loop: a 30 s rejoin launch would delay it
+        }
         let now = Instant::now();
         // Roblox only: other pids (this app, a browser) always read as "dead" and flood user_closed
         if let Some(p) = grid::foreground_pid().filter(|&p| grid::pid_alive(p)) {
@@ -1370,14 +1431,13 @@ async fn quiet_loop(app: tauri::AppHandle) {
     }
 }
 
-/// Every 2 s: session timers + relaunch auto-rejoin accounts whose client died
+/// Every 2 s: relaunch auto-rejoin accounts whose client died
 /// (policy in rejoin.rs), one at a time.
 async fn rejoin_loop(app: tauri::AppHandle) {
     loop {
         tokio::time::sleep(Duration::from_secs(2)).await;
         let state = app.state::<AppState>();
         let now = Instant::now();
-        session_tick(&state);
         // hold while locked (no cookies) or while another launch runs
         let hold = state.session.lock().map(|s| s.password.is_none() || s.busy).unwrap_or(true);
         // copy out first: never hold user_closed and rejoin at once
@@ -1398,7 +1458,10 @@ async fn rejoin_loop(app: tauri::AppHandle) {
             })
             .unwrap_or_default();
         // user closes are untracked inside on_poll; session_tick already logged their single "ended" event
-        let _ = state.rejoin.lock().map(|mut r| r.take_closed());
+        let gone = state.rejoin.lock().map(|mut r| r.take_closed()).unwrap_or_default();
+        if let Ok(mut t) = state.targets.lock() {
+            gone.iter().for_each(|u| drop(t.remove(u))); // closed on purpose: no rejoin, no target
+        }
         for (uid, _) in due {
             let acct = state.session.lock().ok().and_then(|s| s.accounts.iter().find(|a| a.user_id == uid).cloned());
             // a public job id is dead once the old client left: rejoin the place, not that server
@@ -1427,7 +1490,9 @@ async fn rejoin_loop(app: tauri::AppHandle) {
                 continue;
             };
             let _ = app.emit("status", format!("Rejoining {}…", a.name));
-            let res = launch_one(&state, &a, &t, 30).await;
+            // 60 s, not 30: a slow window that shows up late must count, or the retry starts a 2nd client
+            let gen = state.kill_gen.load(std::sync::atomic::Ordering::Relaxed);
+            let res = launch_one(&state, &a, &t, 60, gen).await;
             let ok = matches!(res, Ok(Some(_)));
             let gave_up = if let Ok(mut r) = state.rejoin.lock() {
                 match res {
@@ -1488,9 +1553,26 @@ async fn reset_all(state: State<'_, AppState>) -> Result<(), String> {
         }
     }
     *s = Session::default();
-    dropcfg::wipe(); // the Discord webhook is a secret too
+    drop(s); // file wipes below must not run under the session lock
+    dropcfg::wipe()?; // the Discord webhook is a secret too
     drops::wipe();
-    drop(s);
+    discord::wipe();
+    // history (drop OCR lines, account names) is part of what the reset text promises to delete
+    {
+        let mut h = state.history.lock().map_err(|e| e.to_string())?;
+        h.clear();
+        match std::fs::remove_file(history::history_file()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    if let Ok(mut t) = state.targets.lock() {
+        t.clear();
+    }
+    if let Ok(mut n) = state.names.lock() {
+        n.clear();
+    }
     login_watch::clear(&state);
     Ok(())
 }
@@ -1567,6 +1649,8 @@ pub fn run() {
             quitting: std::sync::atomic::AtomicBool::new(false),
             expired: Mutex::new(std::collections::HashSet::new()),
             user_closed: Mutex::new(HashMap::new()),
+            names: Mutex::new(HashMap::new()),
+            kill_gen: std::sync::atomic::AtomicU64::new(0),
         })
         .setup(|app| {
             let h = app.handle().clone();

@@ -53,19 +53,29 @@
   let q = Promise.resolve(); // one save at a time, so quick clicks don't undo each other
   sws.forEach((l) => {
     const i = l.querySelector('input');
-    i.onchange = () => (q = q.then(async () => {
-      const want = i.checked;
-      try {
-        const cfg = await invoke('get_drop_config');
+    i.onchange = () => {
+      const want = i.checked; // captured now: paint() may reset the switch before the queued save runs
+      const edit = (cfg) => {
         const s = new Set(cfg.discord_events || []);
         want ? s.add(i.dataset.ev) : s.delete(i.dataset.ev);
         cfg.discord_events = [...s];
-        paint(await invoke('save_drop_config', { config: cfg }));
-        window.Drops?.reload?.();
-      } catch (e) { i.checked = !want; toast(String(e), 'error'); }
-    }));
+      };
+      q = q.then(async () => {
+        try {
+          if (window.Drops) { // same queue as games.js saves, so the two can't overwrite each other
+            const c = await Drops.save(edit);
+            if (c) paint(c); else i.checked = !want; // save() already showed the error
+          } else {
+            const cfg = await invoke('get_drop_config');
+            edit(cfg);
+            paint(await invoke('save_drop_config', { config: cfg }));
+          }
+        } catch (e) { i.checked = !want; toast(String(e), 'error'); }
+      });
+    };
   });
 
+  window.Drops?.on((r) => { if (r === 'reset') paint({}); }); // no stale "Webhook set" after lock/reset
   document.querySelector('#pgSet .scols').append(c);
   refresh();
   const base = showPage;

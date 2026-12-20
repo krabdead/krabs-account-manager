@@ -58,7 +58,7 @@
 
   let tm = 0;
   const later = () => { clearTimeout(tm); tm = setTimeout(() => { if (Drops.visible()) refresh(); }, 1000); };
-  Drops.on((why) => { if (why === 'sel' || why === 'show' || why === 'cfg') { if (Drops.visible()) refresh(); else sub.textContent = Drops.sel == null ? 'Select a game.' : Drops.gameName(Drops.sel); } });
+  Drops.on((why) => { if (why === 'reset') { seq++; sub.textContent = 'Select a game.'; body.replaceChildren(el('p', 'gempty muted', 'No drops for this game yet.')); return; } if (why === 'sel' || why === 'show' || why === 'cfg') { if (Drops.visible()) refresh(); else sub.textContent = Drops.sel == null ? 'Select a game.' : Drops.gameName(Drops.sel); } });
   window.__TAURI__.event.listen('drop', later);
   if (Drops.visible()) refresh();
 })();

@@ -12,7 +12,7 @@
 .gi select{max-width:130px}
 .gi input[type=color]{width:34px;height:30px;padding:0;flex:none}
 .gdot{width:10px;height:10px;border-radius:50%;flex:none}
-.gc{display:flex;flex-direction:column;gap:6px}
+.gcl{display:flex;flex-direction:column;gap:6px}
 .gch{display:flex;align-items:center;gap:10px}
 .gch .who{flex:1;min-width:0}
 .gst{font-size:12.5px}

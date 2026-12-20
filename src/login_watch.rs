@@ -9,6 +9,7 @@ use crate::AppState;
 const EVERY: Duration = Duration::from_secs(15 * 60);
 const FIRST: Duration = Duration::from_secs(10);
 const GAP: Duration = Duration::from_secs(2); // gentle on Roblox rate limits
+const PARALLEL: usize = 4;
 
 /// Pure set logic. ok: Some(true) valid, Some(false) rejected, None unknown (network error: leave as is).
 /// Returns (set changed, flipped OK -> expired).
@@ -106,17 +107,29 @@ pub async fn watch_loop(app: tauri::AppHandle) {
             continue;
         }
         due = Some(Instant::now() + EVERY);
-        for (i, (id, cookie)) in accts.into_iter().enumerate() {
-            if i > 0 {
-                tokio::time::sleep(GAP).await;
+        // 4 at a time, GAP between batches: many accounts must not stretch a cycle to minutes
+        for batch in accts.chunks(PARALLEL) {
+            let tasks: Vec<_> = batch
+                .iter()
+                .cloned()
+                .map(|(id, cookie)| {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let state = app.state::<AppState>();
+                        let mut ok = probe(&state.client, &cookie, id).await;
+                        if ok == Some(false) {
+                            // expired only if two checks in a row say so
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                            ok = probe(&state.client, &cookie, id).await;
+                        }
+                        record(&state, id, Some(&cookie), ok);
+                    })
+                })
+                .collect();
+            for t in tasks {
+                let _ = t.await;
             }
-            let mut ok = probe(&state.client, &cookie, id).await;
-            if ok == Some(false) {
-                // expired only if two checks in a row say so
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                ok = probe(&state.client, &cookie, id).await;
-            }
-            record(&state, id, Some(&cookie), ok);
+            tokio::time::sleep(GAP).await;
         }
     }
 }

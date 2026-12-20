@@ -1,6 +1,6 @@
 'use strict';
 // Games page, part 1: shared window.Drops API, watched games, checklist, rarity tiers, open accounts + test scan.
-// Uses app.js globals (toast, showPage, applySettings, placeIdOf, withImg, HKIND).
+// Uses app.js globals (toast, showPage, applySettings, placeIdOf, withImg).
 (() => {
   const invoke = window.__TAURI__.core.invoke;
   const $ = (id) => document.getElementById(id);
@@ -10,9 +10,7 @@
   const info = new Map(); // place id (string) -> {name, icon}
   const subs = [];
   let saveQ = Promise.resolve();
-  let scanOut = new Map(), clients = [], sig = '', poll = 0, shown = false, loading = null;
-
-  HKIND.drop = ['Drop', 'M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z', 'ok'];
+  let scanOut = new Map(), scanning = new Set(), clients = [], sig = '', poll = 0, shown = false, loading = null, epoch = 0;
 
   // ---- shared API ----
   const fire = (r) => subs.forEach((f) => { try { f(r); } catch (e) { console.error(e); } });
@@ -26,12 +24,24 @@
     visible: () => shown,
     // saves run one after another, each on the config the previous one returned, so quick edits don't undo each other
     save: (edit) => (saveQ = saveQ.then(async () => {
+      if (!D.cfg) await ensure(); // never write a config we did not just load (after reset or a failed first load)
       if (!D.cfg) return null;
-      try { const c = JSON.parse(JSON.stringify(D.cfg)); setCfg(await invoke('save_drop_config', { config: edit(c) || c })); return D.cfg; }
-      catch (e) { toast(String(e), 'error'); return null; }
+      const ep = epoch;
+      try {
+        const c = JSON.parse(JSON.stringify(D.cfg)), n = await invoke('save_drop_config', { config: edit(c) || c });
+        if (ep === epoch) setCfg(n);
+        return D.cfg;
+      } catch (e) { toast(String(e), 'error'); return null; }
     })),
+    // forget everything (lock / reset all): config, feed, stats, gallery, webhook flag and caches clear via the 'reset' event
+    reset: () => {
+      epoch++; D.cfg = null; D.sel = null; info.clear(); scanOut.clear(); scanning.clear(); clients = []; sig = ''; loading = null;
+      [wList, cList, tList, aList].forEach((b) => b.replaceChildren());
+      fire('reset');
+    },
     reload: async () => {
-      try { setCfg(await invoke('get_drop_config')); } catch (e) { toast(String(e), 'error'); }
+      const ep = epoch;
+      try { const c = await invoke('get_drop_config'); if (ep === epoch) setCfg(c); } catch (e) { toast(String(e), 'error'); }
     },
   };
   function setCfg(c) {
@@ -126,7 +136,9 @@
   wForm.onsubmit = async (e) => {
     e.preventDefault();
     const id = placeIdOf(wIn.value);
-    if (!id) return toast('Enter a place ID or a roblox.com/games link.', 'error');
+    if (!id || !Number.isSafeInteger(Number(id))) return toast('Enter a place ID or a roblox.com/games link.', 'error');
+    if (!D.cfg) await ensure(); // first load failed: retry now
+    if (!D.cfg) return toast('Could not load the game settings. Try again.', 'error');
     if (watches().some((w) => String(w.place_id) === id)) return toast('That game is already watched.', 'error');
     if (watches().length >= 20) return toast('Up to 20 games.', 'error');
     let g = info.get(id);
@@ -253,20 +265,23 @@
     const ids = new Set(watches().filter((w) => w.enabled).map((w) => w.place_id));
     aEmpty.hidden = clients.length > 0;
     keep(aList, clients.map((c) => {
-      const row = el('div', 'gc'), top = el('div', 'gch'), who = el('div', 'who');
+      const row = el('div', 'gcl'), top = el('div', 'gch'), who = el('div', 'who');
       const watched = c.place_id != null && ids.has(c.place_id);
       const [cls, txt] = !watched ? ['dim', c.place_id == null ? 'Place unknown' : 'Not in a watched game']
-        : c.minimized ? ['warn', 'Minimized \u2014 can\u2019t scan'] : ['ok', 'Scanning ' + D.gameName(c.place_id)];
+        : c.status || c.minimized ? ['warn', c.status || 'Minimized \u2014 can\u2019t scan'] : ['ok', 'Scanning ' + D.gameName(c.place_id)];
       who.append(el('b', '', c.name), el('span', 'gst ' + cls, txt));
       const b = mkBtn('Test scan');
       b.title = 'Read the text on this window now';
       b.dataset.k = 'scan' + c.user_id;
+      if (scanning.has(c.user_id)) { b.setAttribute('aria-busy', 'true'); b.firstChild.textContent = 'Scanning\u2026'; }
       b.onclick = async () => {
-        if (b.getAttribute('aria-busy')) return;
+        if (scanning.has(c.user_id)) return;
+        scanning.add(c.user_id);
         b.setAttribute('aria-busy', 'true'); // not disabled: that would drop keyboard focus
         b.firstChild.textContent = 'Scanning\u2026';
         try { scanOut.set(c.user_id, { ok: true, t: (await invoke('test_drop_scan', { userId: c.user_id })) || '(no text found)' }); }
         catch (e) { scanOut.set(c.user_id, { ok: false, t: String(e) }); }
+        scanning.delete(c.user_id);
         renderClients();
       };
       top.append(who, b);

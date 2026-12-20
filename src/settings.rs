@@ -170,10 +170,17 @@ pub fn load(path: &Path) -> Settings {
 }
 
 /// Copy an unparseable file to `<name>.bad` so the next save can't destroy the only copy.
+/// An existing `.bad` is kept: the new copy goes to `<name>.bad.<unix ts>`.
 pub fn backup_bad(path: &Path) {
     let mut n = path.as_os_str().to_owned();
     n.push(".bad");
-    let _ = std::fs::copy(path, PathBuf::from(n));
+    let mut dest = PathBuf::from(&n);
+    if dest.exists() {
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        n.push(format!(".{ts}"));
+        dest = PathBuf::from(n);
+    }
+    let _ = std::fs::copy(path, dest);
 }
 
 static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -339,6 +346,12 @@ mod tests {
         std::fs::write(&p, "{not json").unwrap();
         assert_eq!(load(&p), Settings::default());
         assert_eq!(std::fs::read_to_string(d.join("s.json.bad")).unwrap(), "{not json");
+        // a second corrupt file must not overwrite the first copy
+        std::fs::write(&p, "{second").unwrap();
+        load(&p);
+        assert_eq!(std::fs::read_to_string(d.join("s.json.bad")).unwrap(), "{not json");
+        let extra: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("s.json.bad.")).collect();
+        assert_eq!(std::fs::read_to_string(extra[0].path()).unwrap(), "{second");
         std::fs::write(&p, r#"{"auto_arrange":true,"extra":1}"#).unwrap();
         assert_eq!(load(&p), Settings { auto_arrange: true, ..Default::default() });
         std::fs::remove_dir_all(&d).ok();

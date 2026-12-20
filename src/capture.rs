@@ -17,12 +17,12 @@ pub struct Frame {
 
 /// Cheap hash of a sparse pixel sample, to skip OCR when a window hasn't changed since the last scan.
 pub fn fingerprint(f: &Frame) -> u64 {
-    // FNV-1a over a 64x64 grid; alpha skipped
+    // FNV-1a over a 128x128 grid (a small toast must change it); alpha skipped
     let mut h: u64 = 0xcbf29ce484222325;
     let (w, ht) = (f.w.max(0) as usize, f.h.max(0) as usize);
-    for gy in 0..64 {
-        for gx in 0..64 {
-            let i = ((gy * ht / 64) * w + gx * w / 64) * 4;
+    for gy in 0..128 {
+        for gx in 0..128 {
+            let i = ((gy * ht / 128) * w + gx * w / 128) * 4;
             if let Some(p) = f.px.get(i..i + 3) {
                 for &b in p {
                     h = (h ^ b as u64).wrapping_mul(0x100000001b3);
@@ -36,9 +36,15 @@ pub fn fingerprint(f: &Frame) -> u64 {
 fn bitmap(f: &Frame, max: i32) -> windows::core::Result<windows::Graphics::Imaging::SoftwareBitmap> {
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
     use windows::Storage::Streams::DataWriter;
-    let (w, h, px) = shrink(f.w, f.h, f.px.clone(), max);
+    let shrunk;
+    let (w, h, px): (i32, i32, &[u8]) = if f.w > max || f.h > max {
+        shrunk = shrink(f.w, f.h, f.px.clone(), max); // only oversize frames are copied
+        (shrunk.0, shrunk.1, &shrunk.2)
+    } else {
+        (f.w, f.h, &f.px)
+    };
     let writer = DataWriter::new()?;
-    writer.WriteBytes(&px)?;
+    writer.WriteBytes(px)?;
     SoftwareBitmap::CreateCopyFromBuffer(&writer.DetachBuffer()?, BitmapPixelFormat::Bgra8, w, h)
 }
 
@@ -87,46 +93,89 @@ pub fn encode_png(f: &Frame) -> Result<Vec<u8>, String> {
     run().map_err(|e| format!("PNG encode failed: {}", e.message()))
 }
 
+/// Why this window can't be captured right now (gone, hidden, minimized, hung, no size), or None. Cheap, no
+/// blocking: `drop_clients` shows it per client.
+pub fn problem(hwnd: isize) -> Option<String> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic, IsWindow, IsWindowVisible};
+    let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
+    // SAFETY: read-only window queries; a stale handle just fails the IsWindow check
+    unsafe {
+        if IsWindow(hwnd) == 0 {
+            return Some("Window is gone".into());
+        }
+        if IsWindowVisible(hwnd) == 0 {
+            return Some("Window is hidden".into());
+        }
+        if IsIconic(hwnd) != 0 {
+            return Some(MINIMIZED.into());
+        }
+        if crate::grid::is_hung(hwnd) {
+            return Some("Window is not responding".into());
+        }
+        let mut c = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        GetClientRect(hwnd, &mut c);
+        if c.right <= 0 || c.bottom <= 0 {
+            return Some("Window has no usable size".into());
+        }
+    }
+    None
+}
+
+/// Copies the `cw`x`ch` region at (ox, oy) out of a `w`-wide BGRA image.
+fn crop(px: &[u8], w: i32, (ox, oy, cw, ch): (i32, i32, i32, i32)) -> Vec<u8> {
+    let mut out = Vec::with_capacity((cw * ch * 4) as usize);
+    for y in oy..oy + ch {
+        let i = ((y * w + ox) * 4) as usize;
+        out.extend_from_slice(&px[i..i + (cw * 4) as usize]);
+    }
+    out
+}
+
+/// Client area of the window (no title bar or borders). Windows over 4096 px are halved to fit.
 pub fn capture(hwnd: isize) -> Result<Frame, String> {
     use std::ptr::null_mut;
-    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::Storage::Xps::PrintWindow;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsWindow, IsWindowVisible};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
+    if let Some(p) = problem(hwnd) {
+        return Err(p);
+    }
     let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
     // SAFETY: plain GDI calls on handles created and freed here; hwnd validity is checked first
     unsafe {
-        if IsWindow(hwnd) == 0 {
-            return Err("Window is gone".into());
-        }
-        if IsWindowVisible(hwnd) == 0 {
-            return Err("Window is not visible".into());
-        }
-        if IsIconic(hwnd) != 0 {
-            return Err(MINIMIZED.into());
-        }
         // PrintWindow waits on the window's thread with no timeout: a frozen client would stall every scan
         // is_hung needs ~5 s of silence to trip; the 500 ms ping catches a freeze that just began
         let mut res = 0usize;
-        if crate::grid::is_hung(hwnd)
-            || windows_sys::Win32::UI::WindowsAndMessaging::SendMessageTimeoutW(
-                hwnd,
-                windows_sys::Win32::UI::WindowsAndMessaging::WM_NULL,
-                0,
-                0,
-                windows_sys::Win32::UI::WindowsAndMessaging::SMTO_ABORTIFHUNG | windows_sys::Win32::UI::WindowsAndMessaging::SMTO_BLOCK,
-                500,
-                &mut res,
-            ) == 0
+        if windows_sys::Win32::UI::WindowsAndMessaging::SendMessageTimeoutW(
+            hwnd,
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_NULL,
+            0,
+            0,
+            windows_sys::Win32::UI::WindowsAndMessaging::SMTO_ABORTIFHUNG | windows_sys::Win32::UI::WindowsAndMessaging::SMTO_BLOCK,
+            500,
+            &mut res,
+        ) == 0
         {
             return Err("Window is not responding".into());
         }
         let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         GetWindowRect(hwnd, &mut r);
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        if w <= 0 || h <= 0 || w > 4096 || h > 4096 { // 4096² BGRA is already 64 MB
+        if w <= 0 || h <= 0 {
             return Err("Window has no usable size".into());
         }
+        if w > 8192 || h > 8192 || (w as i64 * h as i64) > 64_000_000 {
+            return Err("Window is too large to capture".into()); // 64 M px = 256 MB BGRA
+        }
+        // client origin inside the window bitmap, to cut the title bar and borders off
+        let mut c = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        GetClientRect(hwnd, &mut c);
+        let mut o = POINT { x: 0, y: 0 };
+        ClientToScreen(hwnd, &mut o);
+        let crop_to = (o.x - r.left, o.y - r.top, c.right, c.bottom);
+        let ok_crop = crop_to.0 >= 0 && crop_to.1 >= 0 && c.right > 0 && c.bottom > 0 && crop_to.0 + c.right <= w && crop_to.1 + c.bottom <= h;
         let screen = GetDC(null_mut());
         let dc = CreateCompatibleDC(screen);
         let bmp = CreateCompatibleBitmap(screen, w, h);
@@ -141,7 +190,7 @@ pub fn capture(hwnd: isize) -> Result<Frame, String> {
         bi.bmiHeader.biPlanes = 1;
         bi.bmiHeader.biBitCount = 32;
         bi.bmiHeader.biCompression = BI_RGB;
-        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut px = vec![0u8; (w as usize) * (h as usize) * 4];
         let got = GetDIBits(screen, bmp, 0, h as u32, px.as_mut_ptr().cast(), &mut bi, DIB_RGB_COLORS);
         DeleteObject(bmp);
         DeleteDC(dc);
@@ -149,7 +198,14 @@ pub fn capture(hwnd: isize) -> Result<Frame, String> {
         if !printed || got == 0 {
             return Err("Could not capture the window".into());
         }
+        let (w, h) = if ok_crop {
+            px = crop(&px, w, crop_to);
+            (c.right, c.bottom)
+        } else {
+            (w, h)
+        };
         px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+        let (w, h, px) = shrink(w, h, px, 4096);
         Ok(Frame { w, h, px })
     }
 }
@@ -199,8 +255,14 @@ mod tests {
         assert_eq!(a, fingerprint(&f.clone()));
         f.px[3] = 0; // alpha ignored
         assert_eq!(a, fingerprint(&f));
-        f.px[(15 * 200 + 31) * 4] ^= 0xff; // sampled at grid (10,10)
+        f.px[(7 * 200 + 15) * 4] ^= 0xff; // sampled at grid (10,10)
         assert_ne!(a, fingerprint(&f));
+    }
+
+    #[test]
+    fn crop_cuts_region() {
+        let px: Vec<u8> = (0..4 * 3 * 4).map(|i| i as u8).collect(); // 4x3
+        assert_eq!(crop(&px, 4, (1, 1, 2, 1)), px[(4 + 1) * 4..(4 + 3) * 4].to_vec());
     }
 
     #[test]

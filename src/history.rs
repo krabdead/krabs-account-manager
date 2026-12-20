@@ -81,10 +81,15 @@ impl History {
     pub fn push(&mut self, ev: Event) {
         self.events.push_back(ev);
         while self.events.len() > MAX_EVENTS {
-            self.events.pop_front();
+            // drops are noisy: evict the oldest drop first so playtime events survive
+            match self.events.iter().position(|e| e.kind == "drop") {
+                Some(i) => { self.events.remove(i); }
+                None => { self.events.pop_front(); }
+            }
         }
     }
 
+    // shortcut: full compact-JSON rewrite per event (atomic, no data loss); a real debounce needs lib.rs log_event_ex, upgrade if history I/O shows up.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         fn err(ctx: &'static str) -> impl Fn(std::io::Error) -> String {
             move |e| format!("{ctx}: {e}")
@@ -141,7 +146,7 @@ impl History {
         for e in self.events.iter().filter(|e| e.ts >= since && e.kind == "drop") {
             drops.total += 1;
             // detail is "<keyword>: <OCR line>"
-            bump(&mut drops.by_keyword, e.detail.split(':').next().unwrap_or("").trim().to_string());
+            bump(&mut drops.by_keyword, e.detail.split(": ").next().unwrap_or("").trim().to_string());
             bump(&mut drops.by_account, e.name.clone());
         }
         drops.by_keyword.sort_by(|a, b| b.1.cmp(&a.1));
@@ -267,6 +272,27 @@ mod tests {
         assert_eq!(h.events.front().unwrap().ts, 100);
         h.clear();
         assert!(h.recent(5).is_empty());
+    }
+
+    #[test]
+    fn drops_evicted_before_playtime() {
+        let mut h = History::default();
+        let mk = |ts, kind: &str, detail: &str| Event {
+            ts, user_id: Some(1), name: "a".into(), kind: kind.into(), detail: detail.into(), secs: 60, place_id: 1,
+        };
+        h.push(mk(1, "closed", ""));
+        for i in 0..MAX_EVENTS as u64 + 10 {
+            h.push(mk(2 + i, "drop", "Item: x"));
+        }
+        assert_eq!(h.events.len(), MAX_EVENTS);
+        assert_eq!(h.playtime(None, 99_999).total_secs, 60);
+        // keyword split is on ": ", so a colon inside the item name survives
+        h.push(mk(99_000, "drop", "Time: Sword: line"));
+        let d = h.playtime(None, 99_999).drops;
+        assert!(d.by_keyword.iter().any(|k| k.0 == "Time"));
+        let mut h2 = History::default();
+        h2.push(mk(5, "drop", "Key:Part: line"));
+        assert_eq!(h2.playtime(None, 99_999).drops.by_keyword[0].0, "Key:Part");
     }
 
     #[test]

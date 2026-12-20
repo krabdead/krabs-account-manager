@@ -22,7 +22,7 @@ pub struct Stats {
     pub total: u64,
     /// drops in the last 24 h
     pub last_24h: u64,
-    /// total / hours between the first drop and now (at least 1 h)
+    /// last_24h / hours between the first drop and now, clamped to 1..=24 h
     pub per_hour: f64,
     /// sorted by count desc, then key
     pub per_account: Vec<Count>,
@@ -64,11 +64,13 @@ pub fn stats(hits: &[DropHit], place_id: u64, now: u64) -> Stats {
     }
     let per_account = sorted(acc);
     let total = h.len() as u64;
+    let last_24h = h.iter().filter(|x| x.ts > now.saturating_sub(86400) && x.ts <= now).count() as u64;
     Stats {
         place_id,
         total,
-        last_24h: h.iter().filter(|x| x.ts > now.saturating_sub(86400)).count() as u64,
-        per_hour: total as f64 / ((now.saturating_sub(first)) as f64 / 3600.0).max(1.0),
+        last_24h,
+        // recent rate: last 24 h over the time covered (1..=24 h), so old history doesn't flatten it
+        per_hour: last_24h as f64 / (now.saturating_sub(first) as f64 / 3600.0).clamp(1.0, 24.0),
         best: per_account.first().cloned(),
         per_account,
         per_item: sorted(items),
@@ -136,6 +138,16 @@ mod tests {
         let h = [hit(100, 1, "a", 1, "x", ""), hit(110, 1, "a", 1, "x", "")];
         assert_eq!(stats(&h, 1, 200).per_hour, 2.0); // < 1 h elapsed -> 1 h
         assert_eq!(stats(&h, 1, 100 + 7200).per_hour, 1.0);
+    }
+
+    #[test]
+    fn per_hour_recent_window_and_future() {
+        let now = 1_000_000;
+        // old drop long ago + 2 recent: rate over 24 h, not over weeks; future drop not counted
+        let h = [hit(1000, 1, "a", 1, "x", ""), hit(now - 10, 1, "a", 1, "x", ""), hit(now - 20, 1, "a", 1, "x", ""), hit(now + 500, 1, "a", 1, "x", "")];
+        let s = stats(&h, 1, now);
+        assert_eq!(s.last_24h, 2);
+        assert_eq!(s.per_hour, 2.0 / 24.0);
     }
 
     #[test]

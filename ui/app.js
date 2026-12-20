@@ -337,7 +337,7 @@ function syncAll() {
   all.checked = v.length > 0 && k === v.length;
   all.indeterminate = k > 0 && !all.checked;
   const n = accounts.length;
-  $('accMeta').textContent = n ? `${n} account${n > 1 ? 's' : ''} · ${selected.size} selected` : '';
+  $('accMeta').textContent = n ? `${n} account${n > 1 ? 's' : ''} · ${k} selected` : '';
 }
 $("selAll").onchange = (e) => {
   const on = e.target.checked; // captured: syncAll() rewrites it per row; no render() so the stagger does not replay
@@ -345,9 +345,10 @@ $("selAll").onchange = (e) => {
 };
 
 // ---- account status (presence, Robux, login health): network calls, so 60 s apart at most ----
-let statBusy = false, lastStat = 0;
+let statBusy = false, lastStat = 0, statDirty = false;
 async function refreshStatus(manual) {
-  if (statBusy || $('app').hidden || !accounts.length) return;
+  if (statBusy) { statDirty = true; return; } // re-run once the in-flight call ends (its result may be stale)
+  if ($('app').hidden || !accounts.length) return;
   statBusy = true;
   lastStat = Date.now();
   const b = $('statBtn');
@@ -365,6 +366,7 @@ async function refreshStatus(manual) {
     statBusy = false;
     b.classList.remove('busy');
     if (busy) b.dataset.was = '1'; else b.disabled = false; // run() re-enables flagged buttons itself
+    if (statDirty) { statDirty = false; refreshStatus(); }
   }
 }
 $('statBtn').onclick = () => refreshStatus(true);
@@ -477,6 +479,8 @@ $('lockNav').onclick = async () => {
   statusMap.clear();
   groupFilter = '';
   window.Acc2?.reset();
+  window.Drops?.reset();
+  $('list').replaceChildren(); $('histList').replaceChildren(); $('stats').replaceChildren(); // no rows left in the hidden DOM
   hist = []; histTok++; closePops();
   closeEdit(false);
   settings = { auto_arrange: false, last_place: '', games: [], auto_rejoin: false, rejoin_accounts: [], private_servers: [], hotkeys: [], groups: [] };
@@ -816,6 +820,7 @@ $('resetBtn').onclick = async () => {
   if ($('delTxt').value !== 'DELETE') return;
   const ok = await run($('resetBtn'), 'Deleting…', async () => { await invoke('reset_all'); return true; });
   if (!ok) return;
+  window.Drops?.reset();
   needsSetup = true;
   $('lockErr').textContent = '';
   showLock();
