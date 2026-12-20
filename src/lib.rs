@@ -10,6 +10,7 @@ mod rejoin;
 mod thumbs;
 mod background;
 mod history;
+mod login_watch;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -83,6 +84,10 @@ struct AppState {
     quiet_front: Mutex<Option<u32>>,
     /// set by the tray's Quit so CloseRequested really closes even with close_to_tray
     quitting: std::sync::atomic::AtomicBool,
+    /// user ids whose login Roblox rejected (see login_watch)
+    expired: Mutex<std::collections::HashSet<u64>>,
+    /// pids that died within 4 s of being the foreground window = closed by the user (see quiet_loop), with when
+    user_closed: Mutex<HashMap<u32, Instant>>,
 }
 
 #[derive(Serialize, Clone)]
@@ -145,6 +150,18 @@ impl<'a> BusyGuard<'a> {
         Ok(Self(m))
     }
 }
+/// After a minutes-long login window a launch may be running: wait for it (up to 5 min)
+/// instead of throwing the fresh cookie away.
+async fn busy_after_login(m: &Mutex<Session>) -> Result<BusyGuard<'_>, String> {
+    for _ in 0..300 {
+        match BusyGuard::new(m) {
+            Err(e) if e.starts_with("Busy") => tokio::time::sleep(Duration::from_secs(1)).await,
+            r => return r,
+        }
+    }
+    BusyGuard::new(m)
+}
+
 impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
         if let Ok(mut s) = self.0.lock() {
@@ -204,6 +221,20 @@ fn lock(state: State<'_, AppState>) {
         s.password = None;
         s.accounts.clear();
     }
+    login_watch::clear(&state);
+}
+
+#[tauri::command]
+fn expired_logins(state: State<'_, AppState>) -> Vec<u64> {
+    let mut v: Vec<u64> = state.expired.lock().map(|s| s.iter().copied().collect()).unwrap_or_default();
+    v.sort_unstable();
+    v
+}
+
+/// Login window may only load https://roblox.com and its subdomains.
+fn login_host_ok(u: &Url) -> bool {
+    u.scheme() == "https"
+        && u.host_str().is_some_and(|h| h == "roblox.com" || h.ends_with(".roblox.com"))
 }
 
 /// Opens an incognito login window and polls its cookie jar; None if the user closes it.
@@ -218,6 +249,7 @@ async fn wait_for_cookie(app: &tauri::AppHandle) -> Result<Option<String>, Strin
         .title("Roblox login")
         .inner_size(480.0, 720.0)
         .incognito(true)
+        .on_navigation(|u| login_host_ok(u))
         .build()
         .map_err(|e| format!("Login window failed: {e}"))?;
     loop {
@@ -234,39 +266,167 @@ async fn wait_for_cookie(app: &tauri::AppHandle) -> Result<Option<String>, Strin
     }
 }
 
+/// Input caps for commands that take id lists or free text from the UI.
+fn check_len(n: usize) -> Result<(), String> {
+    if n > 200 { Err("Too many items".into()) } else { Ok(()) }
+}
+fn check_text(t: &str) -> Result<(), String> {
+    if t.chars().count() > 300 { Err("Text too long".into()) } else { Ok(()) }
+}
+
+/// Edits a copy of the accounts, saves it, and only then swaps it in, so a failed save changes nothing.
+/// Refuses when the account file failed to load (saving would overwrite it).
+// shortcut: scrypt runs while the session mutex is held (as before); move it to spawn_blocking if the UI stalls.
+fn commit_accounts<T>(s: &mut Session, edit: impl FnOnce(&mut Vec<Account>) -> Result<T, String>) -> Result<T, String> {
+    commit_with(s, edit, |a, pw| store::save_accounts(a, pw, &store::accounts_file()).map_err(|e| e.to_string()))
+}
+
+fn commit_with<T>(
+    s: &mut Session,
+    edit: impl FnOnce(&mut Vec<Account>) -> Result<T, String>,
+    save: impl FnOnce(&[Account], &str) -> Result<(), String>,
+) -> Result<T, String> {
+    if !s.can_save {
+        return Err("Saving is disabled because the account file failed to load".into());
+    }
+    let mut next = s.accounts.clone();
+    let out = edit(&mut next)?;
+    save(&next, s.password.as_deref().unwrap_or_default())?;
+    s.accounts = next;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod login_host_tests {
+    use super::*;
+
+    #[test]
+    fn only_roblox_https() {
+        let ok = |u: &str| login_host_ok(&u.parse().unwrap());
+        assert!(ok("https://www.roblox.com/login"));
+        assert!(ok("https://roblox.com/"));
+        assert!(!ok("http://www.roblox.com/"));
+        assert!(!ok("https://evilroblox.com/"));
+        assert!(!ok("https://roblox.com.evil.com/"));
+        assert!(!ok("https://www.roblox.com@evil.com/"));
+        assert!(!ok("about:blank"));
+    }
+}
+
+#[cfg(test)]
+mod commit_tests {
+    use super::*;
+
+    fn sess(can_save: bool) -> Session {
+        Session { password: Some("pw".into()), accounts: vec![Account { user_id: 1, ..Default::default() }], can_save, busy: false }
+    }
+
+    #[test]
+    fn swaps_only_after_save_works() {
+        let mut s = sess(true);
+        commit_with(&mut s, |a| Ok(a.push(Account { user_id: 2, ..Default::default() })), |a, pw| {
+            assert_eq!((a.len(), pw), (2, "pw"));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(s.accounts.len(), 2);
+        // failed save and failed edit both leave the session as it was
+        assert!(commit_with(&mut s, |a| Ok(a.clear()), |_, _| Err("disk".into())).is_err());
+        assert!(commit_with(&mut s, |a| { a.clear(); Err::<(), _>("no".into()) }, |_, _| Ok(())).is_err());
+        assert_eq!(s.accounts.len(), 2);
+    }
+
+    #[test]
+    fn refuses_when_load_failed() {
+        let mut s = sess(false);
+        let mut saved = false;
+        assert!(commit_with(&mut s, |a| Ok(a.clear()), |_, _| { saved = true; Ok(()) }).is_err());
+        assert!(!saved && s.accounts.len() == 1);
+    }
+}
+
 #[tauri::command]
 async fn add_account(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Option<PublicAccount>, String> {
     // busy only after login: the login window can stay open for minutes (second window is refused anyway)
     let Some(cookie) = wait_for_cookie(&app).await? else { return Ok(None) };
-    let _busy = BusyGuard::new(&state.session)?;
+    let _busy = busy_after_login(&state.session).await?;
     let user = roblox::get_user(&state.client, &cookie).await.map_err(|e| e.to_string())?;
     let acct = Account { user_id: user.user_id, name: user.name, display_name: user.display_name, cookie, ..Default::default() };
-    let public = PublicAccount::from(&acct);
     let mut s = state.session.lock().map_err(|e| e.to_string())?;
     unlocked(&s)?; // locked while the login window was open
-    // re-added account moves to the end, matching the UI
-    s.accounts.retain(|a| a.user_id != acct.user_id);
-    s.accounts.push(acct);
-    if s.can_save {
-        let pw = s.password.clone().unwrap_or_default();
-        store::save_accounts(&s.accounts, &pw, &store::accounts_file()).map_err(|e| e.to_string())?;
-    }
+    // re-added account keeps its list position and labels; only cookie and names change
+    let public = commit_accounts(&mut s, |list| {
+        if let Some(old) = list.iter_mut().find(|a| a.user_id == acct.user_id) {
+            old.name = acct.name;
+            old.display_name = acct.display_name;
+            old.cookie = acct.cookie;
+            Ok(PublicAccount::from(&*old))
+        } else {
+            let p = PublicAccount::from(&acct);
+            list.push(acct);
+            Ok(p)
+        }
+    })?;
     Ok(Some(public))
+}
+
+/// Swaps only the login (cookie + names) on an existing account; group/note/color/position stay.
+fn swap_cookie(accts: &mut [Account], user_id: u64, cookie: String, name: String, display_name: String) -> Result<PublicAccount, String> {
+    let a = accts.iter_mut().find(|a| a.user_id == user_id).ok_or("Account not found")?;
+    a.cookie = cookie;
+    a.name = name;
+    a.display_name = display_name;
+    Ok(PublicAccount::from(&*a))
+}
+
+#[cfg(test)]
+mod relogin_tests {
+    use super::*;
+
+    #[test]
+    fn swap_keeps_everything_but_login() {
+        let mk = |id, g: &str| Account { user_id: id, name: "old".into(), cookie: "c0".into(), group: g.into(), note: "n".into(), color: "#112233".into(), ..Default::default() };
+        let mut v = vec![mk(1, "a"), mk(2, "b"), mk(3, "c")];
+        let p = swap_cookie(&mut v, 2, "c1".into(), "new".into(), "New".into()).unwrap();
+        assert_eq!((p.name.as_str(), p.group.as_str(), p.note.as_str(), p.color.as_str()), ("new", "b", "n", "#112233"));
+        assert_eq!(v[1].cookie, "c1");
+        assert_eq!(v.iter().map(|a| a.user_id).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(v[0].cookie, "c0");
+        assert!(swap_cookie(&mut v, 9, "x".into(), "x".into(), "x".into()).is_err());
+    }
+}
+
+/// Logs in again to refresh an account's cookie; refuses if a different user logs in.
+#[tauri::command]
+async fn relogin(user_id: u64, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<PublicAccount, String> {
+    let Some(cookie) = wait_for_cookie(&app).await? else { return Err("Login window closed".into()) };
+    let _busy = busy_after_login(&state.session).await?;
+    let user = roblox::get_user(&state.client, &cookie).await.map_err(|e| e.to_string())?;
+    if user.user_id != user_id {
+        return Err(format!("You logged into {}, not the account you picked", user.name));
+    }
+    let public = {
+        let mut s = state.session.lock().map_err(|e| e.to_string())?;
+        unlocked(&s)?; // locked while the login window was open
+        commit_accounts(&mut s, |list| swap_cookie(list, user_id, cookie, user.name, user.display_name))?
+    };
+    log_event(&state, Some(user_id), &public.name, "relogin", "Logged in again".into());
+    login_watch::forget(&state, user_id); // session lock already released above
+    Ok(public)
 }
 
 #[tauri::command]
 async fn remove_account(user_id: u64, state: State<'_, AppState>) -> Result<Vec<PublicAccount>, String> {
     let mut s = state.session.lock().map_err(|e| e.to_string())?;
     unlocked(&s)?;
-    s.accounts.retain(|a| a.user_id != user_id);
-    if s.can_save {
-        let pw = s.password.clone().unwrap_or_default();
-        store::save_accounts(&s.accounts, &pw, &store::accounts_file()).map_err(|e| e.to_string())?;
-    }
+    commit_accounts(&mut s, |list| Ok(list.retain(|a| a.user_id != user_id)))?;
     if let Ok(mut r) = state.rejoin.lock() {
         r.untrack(user_id);
     }
-    Ok(publics(&s.accounts))
+    let out = publics(&s.accounts);
+    drop(s);
+    login_watch::forget(&state, user_id);
+    Ok(out)
 }
 
 /// Sets an account's group, note and colour (shown on its card).
@@ -284,20 +444,60 @@ async fn update_account(
     }
     let mut s = state.session.lock().map_err(|e| e.to_string())?;
     unlocked(&s)?;
-    let a = s.accounts.iter_mut().find(|a| a.user_id == user_id).ok_or("Account not found")?;
-    a.group = group.trim().chars().take(40).collect();
-    a.note = note.trim().chars().take(300).collect();
-    a.color = color;
-    if s.can_save {
-        let pw = s.password.clone().unwrap_or_default();
-        store::save_accounts(&s.accounts, &pw, &store::accounts_file()).map_err(|e| e.to_string())?;
-    }
+    commit_accounts(&mut s, |list| {
+        let a = list.iter_mut().find(|a| a.user_id == user_id).ok_or("Account not found")?;
+        a.group = group.trim().chars().take(40).collect();
+        a.note = note.trim().chars().take(300).collect();
+        a.color = color;
+        Ok(())
+    })?;
     Ok(publics(&s.accounts))
+}
+
+/// True when `ids` holds exactly the current ids: same length, no duplicates, none unknown.
+fn is_permutation(current: &[u64], ids: &[u64]) -> bool {
+    let mut a = current.to_vec();
+    let mut b = ids.to_vec();
+    a.sort_unstable();
+    b.sort_unstable();
+    a == b
+}
+
+/// Saves a new list order (drag and drop on the Accounts page).
+#[tauri::command]
+async fn reorder_accounts(user_ids: Vec<u64>, state: State<'_, AppState>) -> Result<Vec<PublicAccount>, String> {
+    let mut s = state.session.lock().map_err(|e| e.to_string())?;
+    unlocked(&s)?;
+    commit_accounts(&mut s, |list| {
+        let cur: Vec<u64> = list.iter().map(|a| a.user_id).collect();
+        if !is_permutation(&cur, &user_ids) {
+            return Err("Account list changed, refresh and try again".to_string());
+        }
+        let mut old = std::mem::take(list);
+        *list = user_ids.iter().filter_map(|id| old.iter().position(|a| a.user_id == *id).map(|i| old.swap_remove(i))).collect();
+        Ok(())
+    })?;
+    Ok(publics(&s.accounts))
+}
+
+#[cfg(test)]
+mod reorder_tests {
+    use super::is_permutation;
+
+    #[test]
+    fn permutation_check() {
+        assert!(is_permutation(&[1, 2, 3], &[3, 1, 2]));
+        assert!(is_permutation(&[], &[]));
+        assert!(!is_permutation(&[1, 2, 3], &[1, 2]));
+        assert!(!is_permutation(&[1, 2, 3], &[1, 2, 2]));
+        assert!(!is_permutation(&[1, 2, 3], &[1, 2, 4]));
+    }
 }
 
 /// Online / in-game, Robux and login health for each account (one Roblox round-trip set per account).
 #[tauri::command]
 async fn account_status(user_ids: Vec<u64>, state: State<'_, AppState>) -> Result<Vec<status::AccountStatus>, String> {
+    check_len(user_ids.len())?;
     let picked: Vec<(u64, String)> = {
         let s = state.session.lock().map_err(|e| e.to_string())?;
         unlocked(&s)?;
@@ -314,6 +514,10 @@ async fn account_status(user_ids: Vec<u64>, state: State<'_, AppState>) -> Resul
     let mut out = Vec::with_capacity(tasks.len());
     for t in tasks {
         if let Ok(s) = t.await {
+            // only a Robux reading proves the login is fine; cookie_ok=false can be a 403, so the watcher confirms expiry
+            if s.cookie_ok && s.robux.is_some() {
+                login_watch::record(&state, s.user_id, None, Some(true));
+            }
             out.push(s);
         }
     }
@@ -337,12 +541,15 @@ async fn list_servers(
 /// Headshot image URLs (rbxcdn) for accounts: [(user_id, url)].
 #[tauri::command]
 async fn avatars(user_ids: Vec<u64>, state: State<'_, AppState>) -> Result<Vec<(u64, String)>, String> {
+    check_len(user_ids.len())?;
     thumbs::avatars(&state.client, &user_ids).await.map_err(|e| e.to_string())
 }
 
 /// Name + icon for saved games; entries that aren't a place id or game link are skipped.
 #[tauri::command]
 async fn game_info(places: Vec<String>, state: State<'_, AppState>) -> Result<Vec<thumbs::GameInfo>, String> {
+    check_len(places.len())?;
+    places.iter().try_for_each(|p| check_text(p))?;
     let ids: Vec<u64> = places.iter().filter_map(|p| roblox::parse_place_id(p).ok().flatten()).collect();
     thumbs::games(&state.client, &ids).await.map_err(|e| e.to_string())
 }
@@ -366,6 +573,45 @@ struct ExportFile {
     version: u32,
     accounts: Vec<ExportAccount>,
     settings: settings::Settings,
+}
+
+/// Saves an export into the user's Downloads folder (the WebView2 `<a download>` can't be trusted).
+/// Returns the full path. Name is reduced to safe characters; an existing file is never overwritten.
+#[tauri::command]
+fn save_download(app: tauri::AppHandle, name: String, text: String) -> Result<String, String> {
+    let name = safe_file_name(&name).ok_or("Bad file name")?;
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, ""));
+    let mut path = dir.join(&name);
+    for n in 1..1000 {
+        if !path.exists() { break; }
+        path = dir.join(format!("{stem} ({n}).{ext}"));
+    }
+    std::fs::write(&path, text).map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+    Ok(path.display().to_string())
+}
+
+/// Only `[A-Za-z0-9._-]`, ending in .json or .csv, no leading dot: blocks paths and odd names.
+fn safe_file_name(name: &str) -> Option<String> {
+    let ok = !name.is_empty()
+        && name.len() <= 80
+        && !name.starts_with('.')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        && (name.ends_with(".json") || name.ends_with(".csv"));
+    ok.then(|| name.to_string())
+}
+
+#[cfg(test)]
+mod save_tests {
+    #[test]
+    fn file_names() {
+        use super::safe_file_name as f;
+        assert!(f("krabs-history-2026-12-20.csv").is_some());
+        assert!(f("krabs-backup-2026-12-20.json").is_some());
+        for bad in ["", "..\\x.csv", "a/b.csv", ".csv", "x.exe", "x.csv.bat", "C:x.csv"] {
+            assert!(f(bad).is_none(), "{bad}");
+        }
+    }
 }
 
 #[tauri::command]
@@ -395,7 +641,7 @@ fn export_data(state: State<'_, AppState>) -> Result<String, String> {
 /// private servers and groups are merged in; other settings are taken from the file.
 /// Returns (accounts, how many accounts matched, how many in the file).
 #[tauri::command]
-fn import_data(json: String, state: State<'_, AppState>) -> Result<(Vec<PublicAccount>, usize, usize), String> {
+async fn import_data(json: String, state: State<'_, AppState>) -> Result<(Vec<PublicAccount>, usize, usize), String> {
     if json.len() > 2_000_000 {
         return Err("File too big".into());
     }
@@ -405,40 +651,40 @@ fn import_data(json: String, state: State<'_, AppState>) -> Result<(Vec<PublicAc
     }
     let mut s = state.session.lock().map_err(|e| e.to_string())?;
     unlocked(&s)?;
-    let mut matched = 0;
-    for e in &file.accounts {
-        if let Some(a) = s.accounts.iter_mut().find(|a| a.user_id == e.user_id) {
-            let ok_color = e.color.is_empty()
-                || (e.color.len() == 7 && e.color.starts_with('#') && e.color[1..].chars().all(|c| c.is_ascii_hexdigit()));
-            a.group = e.group.trim().chars().take(40).collect();
-            a.note = e.note.trim().chars().take(300).collect();
-            a.color = if ok_color { e.color.clone() } else { String::new() };
-            matched += 1;
+    let matched = commit_accounts(&mut s, |list| {
+        let mut matched = 0;
+        for e in &file.accounts {
+            if let Some(a) = list.iter_mut().find(|a| a.user_id == e.user_id) {
+                let ok_color = e.color.is_empty()
+                    || (e.color.len() == 7 && e.color.starts_with('#') && e.color[1..].chars().all(|c| c.is_ascii_hexdigit()));
+                a.group = e.group.trim().chars().take(40).collect();
+                a.note = e.note.trim().chars().take(300).collect();
+                a.color = if ok_color { e.color.clone() } else { String::new() };
+                matched += 1;
+            }
         }
-    }
-    if s.can_save {
-        let pw = s.password.clone().unwrap_or_default();
-        store::save_accounts(&s.accounts, &pw, &store::accounts_file()).map_err(|e| e.to_string())?;
-    }
-    let path = settings::settings_file();
-    let cur = settings::load(&path);
-    let mut new = file.settings;
-    new.games.extend(cur.games);
-    new.private_servers.extend(cur.private_servers);
-    new.groups.extend(cur.groups);
-    if new.hotkeys.is_empty() {
-        new.hotkeys = cur.hotkeys; // an old/odd backup must not wipe the user's hotkeys
-    }
-    settings::clean(&mut new); // dedups (first wins = the file's), caps, validates
-    settings::save(&new, &path)?;
+        Ok(matched)
+    })?;
     let out = (publics(&s.accounts), matched, file.accounts.len());
-    drop(s);
+    drop(s); // settings file IO must not stall the loops waiting on the session lock
+    let (new, _) = settings::update(|cur| {
+        let old = std::mem::replace(cur, file.settings);
+        cur.games.extend(old.games);
+        cur.private_servers.extend(old.private_servers);
+        cur.groups.extend(old.groups);
+        if cur.hotkeys.is_empty() {
+            cur.hotkeys = old.hotkeys; // an old/odd backup must not wipe the user's hotkeys
+        }
+    })?; // update() cleans: dedups (first wins = the file's), caps, validates
     if !new.auto_rejoin {
         // same as save_settings: rejoin turned off stops watching
         if let Ok(mut r) = state.rejoin.lock() {
             *r = rejoin::Rejoiner::new();
         }
     }
+    state.quiet.store(new.quiet_background, std::sync::atomic::Ordering::Relaxed);
+    // import already saved: a failed Run entry must not hide the result from the UI
+    let _ = set_autostart(new.start_with_windows);
     Ok(out)
 }
 
@@ -505,9 +751,14 @@ fn fmt_dur(d: Duration) -> String {
 
 /// Appends to the history log (saved to disk) and tells the UI to refresh. Never fails.
 fn log_event(state: &AppState, user_id: Option<u64>, name: &str, kind: &str, detail: String) {
+    log_event_ex(state, user_id, name, kind, detail, 0, 0);
+}
+
+/// Like `log_event`, with played seconds and place id (for playtime stats).
+fn log_event_ex(state: &AppState, user_id: Option<u64>, name: &str, kind: &str, detail: String, secs: u64, place_id: u64) {
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     if let Ok(mut h) = state.history.lock() {
-        h.push(history::Event { ts, user_id, name: name.to_string(), kind: kind.to_string(), detail });
+        h.push(history::Event { ts, user_id, name: name.to_string(), kind: kind.to_string(), detail, secs, place_id });
         let _ = h.save(&history::history_file());
     }
     if let Some(app) = state.app.get() {
@@ -517,7 +768,19 @@ fn log_event(state: &AppState, user_id: Option<u64>, name: &str, kind: &str, det
 
 #[tauri::command]
 fn get_history(limit: Option<usize>, state: State<'_, AppState>) -> Vec<history::Event> {
-    state.history.lock().map(|h| h.recent(limit.unwrap_or(200).min(500))).unwrap_or_default()
+    state.history.lock().map(|h| h.recent(limit.unwrap_or(200).min(5000))).unwrap_or_default()
+}
+
+#[tauri::command]
+fn playtime_stats(days: Option<u32>, state: State<'_, AppState>) -> history::PlaytimeStats {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    state.history.lock().map(|h| h.playtime(days, now)).unwrap_or_default()
+}
+
+/// user_id -> unix seconds of the latest launch/ended/closed event.
+#[tauri::command]
+fn last_played(state: State<'_, AppState>) -> std::collections::HashMap<u64, u64> {
+    state.history.lock().map(|h| h.last_played()).unwrap_or_default()
 }
 
 #[tauri::command]
@@ -548,7 +811,7 @@ async fn launch_one(
                 c.push(Client { pid, hwnd, user_id: Some(a.user_id), name: a.name.clone(), display_name: a.display_name.clone() });
             }
             if let Ok(mut s) = state.sessions.lock() {
-                s.start(pid, a.user_id);
+                s.start(pid, a.user_id, roblox::place_of(target));
             }
             log_event(state, Some(a.user_id), &a.name, "launch", describe(target));
             return Ok(Some(pid));
@@ -567,11 +830,17 @@ async fn launch_accounts(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, String> {
+    check_len(user_ids.len())?;
+    for t in [Some(&place), follow.as_ref(), job_id.as_ref()].into_iter().flatten() {
+        check_text(t)?;
+    }
     let _busy = BusyGuard::new(&state.session)?;
     let picked: Vec<Account> = {
         let s = state.session.lock().map_err(|e| e.to_string())?;
+        let mut seen = std::collections::HashSet::new();
         user_ids
             .iter()
+            .filter(|id| seen.insert(**id)) // a duplicate id must not launch the account twice
             .filter_map(|id| s.accounts.iter().find(|a| a.user_id == *id).cloned())
             .collect()
     };
@@ -612,6 +881,7 @@ async fn launch_accounts(
                 if let Ok(mut r) = state.rejoin.lock() {
                     r.untrack(a.user_id);
                 }
+                errors.push(format!("{}: no window appeared", a.name));
             }
             Err(roblox::RobloxError::CookieInvalid) => {
                 errors.push(format!("{}: Cookie expired or invalid. Remove and re-add this account.", a.name))
@@ -619,12 +889,11 @@ async fn launch_accounts(
             Err(e) => errors.push(format!("{}: {e}", a.name)),
         }
     }
-    let mut st = settings::load(&settings::settings_file());
     if !place.trim().is_empty() {
         // an empty launch must not erase the remembered place
-        st.last_place = place;
-        let _ = settings::save(&st, &settings::settings_file());
+        let _ = settings::update(|s| s.last_place = place);
     }
+    let st = settings::load(&settings::settings_file());
     let ok = picked.len() - errors.len();
     let docked = state.layout.lock().map(|l| !l.is_empty()).unwrap_or(false);
     if st.auto_arrange && ok > 0 && !docked {
@@ -787,9 +1056,11 @@ fn close_client(pid: u32, state: State<'_, AppState>) {
     }
     if grid::pid_alive(pid) {
         if grid::kill_roblox(pid) {
-            let dur = state.sessions.lock().ok().and_then(|mut s| s.end(pid)).map(|(_, d)| fmt_dur(d));
+            let ended = state.sessions.lock().ok().and_then(|mut s| s.end(pid));
             let name = who.map(|w| w.1).unwrap_or_else(|| "Roblox".into());
-            log_event(state.inner(), uid, &name, "closed", dur.map(|d| format!("Closed after {d}")).unwrap_or_default());
+            let detail = ended.as_ref().map(|(_, d, _)| format!("Closed after {}", fmt_dur(*d))).unwrap_or_default();
+            let (secs, place) = ended.map_or((0, 0), |(_, d, p)| (d.as_secs(), p));
+            log_event_ex(state.inner(), uid, &name, "closed", detail, secs, place);
         }
     } else if let Ok(mut c) = state.clients.lock() {
         c.retain(|c| c.pid != pid); // dismiss the closed entry
@@ -817,7 +1088,10 @@ fn kill_all_roblox(state: &AppState) -> usize {
     }
     pids.sort_unstable();
     pids.dedup();
-    pids.into_iter().filter(|&p| grid::kill_roblox(p)).count()
+    let killed: Vec<u32> = pids.into_iter().filter(|&p| grid::kill_roblox(p)).collect();
+    // log "ended" now: on quit the app exits before session_tick would see these die
+    end_sessions(state, &killed);
+    killed.len()
 }
 
 #[tauri::command]
@@ -916,19 +1190,27 @@ fn quiet_tick(state: &AppState, n: u64) {
 
 /// Ends session timers of clients that died and logs them ("ended").
 fn session_tick(state: &AppState) {
-    let ended: Vec<(u32, u64, Duration)> = {
-        let Ok(mut s) = state.sessions.lock() else { return };
-        let dead: Vec<u32> = s.pids().into_iter().filter(|&p| !grid::pid_alive(p)).collect();
-        dead.into_iter().filter_map(|p| s.end(p).map(|(u, d)| (p, u, d))).collect()
+    let dead: Vec<u32> = match state.sessions.lock() {
+        Ok(s) => s.pids().into_iter().filter(|&p| !grid::pid_alive(p)).collect(),
+        Err(_) => return,
     };
-    for (_, uid, d) in ended {
+    end_sessions(state, &dead);
+}
+
+/// Ends the session timers of `pids` (if tracked) and logs each as "ended".
+fn end_sessions(state: &AppState, pids: &[u32]) {
+    let ended: Vec<(u32, u64, Duration, u64)> = {
+        let Ok(mut s) = state.sessions.lock() else { return };
+        pids.iter().filter_map(|&p| s.end(p).map(|(u, d, pl)| (p, u, d, pl))).collect()
+    };
+    for (_, uid, d, place) in ended {
         let name = state
             .session
             .lock()
             .ok()
             .and_then(|s| s.accounts.iter().find(|a| a.user_id == uid).map(|a| a.name.clone()))
             .unwrap_or_else(|| "Roblox".into());
-        log_event(state, Some(uid), &name, "ended", format!("Played {}", fmt_dur(d)));
+        log_event_ex(state, Some(uid), &name, "ended", format!("Played {}", fmt_dur(d)), d.as_secs(), place);
     }
 }
 
@@ -1050,34 +1332,87 @@ fn apply_hotkeys(app: tauri::AppHandle) -> Vec<(String, String)> {
     start_hotkeys(&app)
 }
 
-/// Every second: quiet mode; every 2 s: session timers + relaunch auto-rejoin accounts whose client died
-/// (policy in rejoin.rs), one at a time.
-async fn rejoin_loop(app: tauri::AppHandle) {
+/// Every second: quiet mode and "who closed it" tracking. Own loop so a 30 s rejoin launch can't pause either.
+async fn quiet_loop(app: tauri::AppHandle) {
     let mut n = 0u64;
+    let mut last_fg: HashMap<u32, Instant> = HashMap::new(); // pid -> last time it was the foreground window
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let state = app.state::<AppState>();
         n += 1;
+        let state = app.state::<AppState>();
         quiet_tick(&state, n);
-        if n % 2 != 0 {
-            continue;
+        let now = Instant::now();
+        // Roblox only: other pids (this app, a browser) always read as "dead" and flood user_closed
+        if let Some(p) = grid::foreground_pid().filter(|&p| grid::pid_alive(p)) {
+            last_fg.insert(p, now);
         }
+        // a pid seen in front in the last 4 s that is now dead was closed with its own X
+        let dead: Vec<u32> = last_fg.keys().copied().filter(|&p| !grid::pid_alive(p)).collect();
+        for p in dead {
+            if last_fg.remove(&p).is_some_and(|t| now.duration_since(t) <= Duration::from_secs(4)) {
+                if let Ok(mut c) = state.user_closed.lock() {
+                    c.insert(p, now);
+                    c.retain(|_, t| now.duration_since(*t) < Duration::from_secs(120));
+                }
+            }
+        }
+        last_fg.retain(|_, t| now.duration_since(*t) < Duration::from_secs(30));
+    }
+}
+
+/// Every 2 s: session timers + relaunch auto-rejoin accounts whose client died
+/// (policy in rejoin.rs), one at a time.
+async fn rejoin_loop(app: tauri::AppHandle) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let state = app.state::<AppState>();
+        let now = Instant::now();
         session_tick(&state);
         // hold while locked (no cookies) or while another launch runs
         let hold = state.session.lock().map(|s| s.password.is_none() || s.busy).unwrap_or(true);
-        let due = state.rejoin.lock().map(|mut r| r.on_poll(Instant::now(), grid::pid_alive, hold)).unwrap_or_default();
+        // copy out first: never hold user_closed and rejoin at once
+        let closed: Vec<u32> = state.user_closed.lock().map(|c| c.keys().copied().collect()).unwrap_or_default();
+        let due = state
+            .rejoin
+            .lock()
+            .map(|mut r| {
+                let due = r.on_poll(now, grid::pid_alive, hold, |p| closed.contains(&p));
+                // the poll can see a death before quiet_loop marks it: re-check before relaunching
+                let (skip, due): (Vec<_>, Vec<_>) = due.into_iter().partition(|(uid, _)| {
+                    r.watches().iter().any(|w| w.user_id == *uid && closed.contains(&w.pid))
+                });
+                for (uid, _) in skip {
+                    r.untrack(uid);
+                }
+                due
+            })
+            .unwrap_or_default();
+        // user closes are untracked inside on_poll; session_tick already logged their single "ended" event
+        let _ = state.rejoin.lock().map(|mut r| r.take_closed());
         for (uid, _) in due {
             let acct = state.session.lock().ok().and_then(|s| s.accounts.iter().find(|a| a.user_id == uid).cloned());
-            let target = state.targets.lock().ok().and_then(|t| t.get(&uid).cloned());
+            // a public job id is dead once the old client left: rejoin the place, not that server
+            let target = state.targets.lock().ok().and_then(|t| t.get(&uid).cloned()).map(|t| match t {
+                roblox::LaunchTarget::Server { place_id, .. } => roblox::LaunchTarget::Place(place_id),
+                t => t,
+            });
             let (Some(a), Some(t)) = (acct, target) else {
                 if let Ok(mut r) = state.rejoin.lock() {
                     r.untrack(uid);
                 }
                 continue;
             };
+            // rejected cookie: a launch would only fail; stop watching until the user re-logs in and launches again
+            if state.expired.lock().is_ok_and(|e| e.contains(&uid)) {
+                if let Ok(mut r) = state.rejoin.lock() {
+                    r.untrack(uid);
+                }
+                log_event(&state, Some(uid), &a.name, "rejoin_failed", "Login expired: re-login, then launch again".into());
+                continue;
+            }
             let Ok(_busy) = BusyGuard::new(&state.session) else {
                 if let Ok(mut r) = state.rejoin.lock() {
-                    r.failed(uid, Instant::now());
+                    r.postpone(uid, Instant::now()); // a manual launch is running: not a crash
                 }
                 continue;
             };
@@ -1120,7 +1455,9 @@ async fn change_password(old_password: String, new_password: String, state: Stat
     if s.password.as_deref() != Some(old_password.as_str()) {
         return Err("Current password is wrong".into());
     }
-    store::save_accounts(&s.accounts, &new_password, &store::accounts_file()).map_err(|e| e.to_string())?;
+    let path = store::accounts_file();
+    store::save_accounts(&s.accounts, &new_password, &path).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(store::backup_path(&path)); // the .bak still opens with the old password
     s.password = Some(new_password);
     Ok(())
 }
@@ -1132,12 +1469,17 @@ async fn reset_all(state: State<'_, AppState>) -> Result<(), String> {
         return Err("Lock first".into());
     }
     // the file is encrypted with the forgotten password, so nothing in it is recoverable anyway
-    match std::fs::remove_file(store::accounts_file()) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.to_string()),
+    let path = store::accounts_file();
+    for p in [store::backup_path(&path), path] {
+        match std::fs::remove_file(&p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
     }
     *s = Session::default();
+    drop(s);
+    login_watch::clear(&state);
     Ok(())
 }
 
@@ -1211,11 +1553,15 @@ pub fn run() {
             quiet: std::sync::atomic::AtomicBool::new(settings::load(&settings::settings_file()).quiet_background),
             quiet_front: Mutex::new(None),
             quitting: std::sync::atomic::AtomicBool::new(false),
+            expired: Mutex::new(std::collections::HashSet::new()),
+            user_closed: Mutex::new(HashMap::new()),
         })
         .setup(|app| {
             let h = app.handle().clone();
             let _ = app.state::<AppState>().app.set(h.clone());
-            tauri::async_runtime::spawn(rejoin_loop(h));
+            tauri::async_runtime::spawn(quiet_loop(h.clone()));
+            tauri::async_runtime::spawn(rejoin_loop(h.clone()));
+            tauri::async_runtime::spawn(login_watch::watch_loop(h));
             start_hotkeys(app.handle());
             build_tray(app)?;
             let st = settings::load(&settings::settings_file());
@@ -1247,6 +1593,9 @@ pub fn run() {
                         api.prevent_close();
                         park_docked(&st);
                         let _ = w.hide();
+                        if let Some(l) = app.get_webview_window("login") {
+                            let _ = l.close();
+                        }
                         let _ = app.emit("window_hidden", ());
                         return;
                     }
@@ -1267,6 +1616,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            playtime_stats,
+            last_played,
             startup_info,
             create_password,
             unlock,
@@ -1288,13 +1639,17 @@ pub fn run() {
             check_update,
             install_update,
             update_account,
+            reorder_accounts,
             account_status,
+            expired_logins,
             apply_hotkeys,
             list_servers,
             avatars,
             game_info,
             export_data,
+            save_download,
             import_data,
+            relogin,
             get_history,
             clear_history,
             show_main,

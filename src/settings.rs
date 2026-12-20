@@ -88,53 +88,62 @@ impl Default for Settings {
 }
 
 const MAX_LIST: usize = 50;
+const MAX_NAME: usize = 60;
+const MAX_TEXT: usize = 300;
 
-/// Trim, drop empty/duplicate entries, cap lists at 50.
+/// Trim, drop empty/duplicate entries, cap list sizes and string lengths.
 pub fn clean(s: &mut Settings) {
-    fn dedup<T>(v: &mut Vec<T>, key: impl Fn(&mut T) -> &mut String) {
+    fn cap(s: &str, n: usize) -> String {
+        s.trim().chars().take(n).collect()
+    }
+    fn dedup<T>(v: &mut Vec<T>, max: usize, key: impl Fn(&mut T) -> &mut String) {
         let mut seen = std::collections::HashSet::new();
         v.retain_mut(|x| {
             let k = key(x);
-            *k = k.trim().to_string();
+            *k = cap(k, MAX_NAME);
             !k.is_empty() && seen.insert(k.to_lowercase())
         });
-        v.truncate(MAX_LIST);
+        v.truncate(max);
     }
     for g in &mut s.games {
-        g.place = g.place.trim().to_string();
+        g.place = cap(&g.place, MAX_TEXT);
     }
-    dedup(&mut s.games, |g| &mut g.name);
+    dedup(&mut s.games, 100, |g| &mut g.name);
     s.games.retain(|g| !g.place.is_empty());
     for p in &mut s.private_servers {
-        p.link = p.link.trim().to_string();
+        p.link = cap(&p.link, MAX_TEXT);
     }
-    dedup(&mut s.private_servers, |p| &mut p.name);
+    dedup(&mut s.private_servers, MAX_LIST, |p| &mut p.name);
     s.private_servers.retain(|p| !p.link.is_empty());
-    s.groups.iter_mut().for_each(|g| *g = g.trim().to_string());
+    s.groups.iter_mut().for_each(|g| *g = cap(g, MAX_NAME));
     let mut seen = std::collections::HashSet::new();
     s.groups.retain(|g| !g.is_empty() && seen.insert(g.to_lowercase()));
     s.groups.truncate(MAX_LIST);
     s.rejoin_accounts.sort_unstable();
     s.rejoin_accounts.dedup();
+    s.rejoin_accounts.truncate(200); // same cap as launch_accounts' check_len
     for h in &mut s.hotkeys {
-        h.keys = h.keys.trim().to_string();
+        h.keys = cap(&h.keys, MAX_NAME);
+        h.action = cap(&h.action, MAX_NAME);
     }
-    s.hotkeys.retain(|h| !h.action.trim().is_empty());
+    s.hotkeys.retain(|h| !h.action.is_empty());
+    s.hotkeys.truncate(20);
     if !THEMES.contains(&s.theme.as_str()) {
         s.theme.clear();
     }
     for p in &mut s.presets {
         p.user_ids.sort_unstable();
         p.user_ids.dedup();
+        p.user_ids.truncate(200);
         p.place = p.place.trim().chars().take(300).collect();
         p.follow = p.follow.trim().chars().take(300).collect();
     }
     let mut seen = std::collections::HashSet::new();
     s.presets.retain_mut(|p| {
-        p.name = p.name.trim().to_string();
+        p.name = cap(&p.name, MAX_NAME);
         !p.name.is_empty() && seen.insert(p.name.to_lowercase())
     });
-    s.presets.truncate(30);
+    s.presets.truncate(MAX_LIST);
     s.launch_delay_secs = s.launch_delay_secs.clamp(10, 120);
 }
 
@@ -153,13 +162,39 @@ pub fn settings_file() -> PathBuf {
 
 /// Missing or corrupt file gives defaults; settings are not worth failing over.
 pub fn load(path: &Path) -> Settings {
-    std::fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    let Ok(b) = std::fs::read(path) else { return Settings::default() };
+    serde_json::from_slice(&b).unwrap_or_else(|_| {
+        backup_bad(path);
+        Settings::default()
+    })
+}
+
+/// Copy an unparseable file to `<name>.bad` so the next save can't destroy the only copy.
+pub fn backup_bad(path: &Path) {
+    let mut n = path.as_os_str().to_owned();
+    n.push(".bad");
+    let _ = std::fs::copy(path, PathBuf::from(n));
+}
+
+static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Load, modify, clean and save under one lock so concurrent updates can't lose each other's changes.
+pub fn update<R>(f: impl FnOnce(&mut Settings) -> R) -> Result<(Settings, R), String> {
+    let _g = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = settings_file();
+    let mut s = load(&path);
+    let r = f(&mut s);
+    clean(&mut s);
+    write(&s, &path)?;
+    Ok((s, r))
 }
 
 pub fn save(s: &Settings, path: &Path) -> Result<(), String> {
+    let _g = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    write(s, path)
+}
+
+fn write(s: &Settings, path: &Path) -> Result<(), String> {
     fn err(ctx: &'static str) -> impl Fn(std::io::Error) -> String {
         move |e| format!("{ctx}: {e}")
     }
@@ -240,11 +275,14 @@ mod tests {
     fn clean_presets_and_delay() {
         let pr = |n: &str| Preset { name: n.into(), user_ids: vec![3, 1, 3], place: format!(" {} ", "x".repeat(400)), ..Default::default() };
         let mut s = Settings { presets: vec![pr(" A "), pr("a"), pr(" ")], launch_delay_secs: 1, ..Default::default() };
-        s.presets.extend((0..40).map(|i| pr(&format!("p{i}"))));
+        s.presets.extend((0..60).map(|i| pr(&format!("p{i}"))));
         clean(&mut s);
-        assert_eq!(s.presets.len(), 30);
+        assert_eq!(s.presets.len(), 50);
         assert_eq!(s.presets[0].name, "A");
         assert_eq!(s.presets[0].user_ids, vec![1, 3]);
+        let mut big = Settings { rejoin_accounts: (0..500).collect(), presets: vec![Preset { name: "p".into(), user_ids: (0..500).collect(), ..Default::default() }], ..Default::default() };
+        clean(&mut big);
+        assert_eq!((big.rejoin_accounts.len(), big.presets[0].user_ids.len()), (200, 200));
         assert_eq!(s.presets[0].place.len(), 300);
         assert_eq!(s.launch_delay_secs, 10);
         s.launch_delay_secs = 999;
@@ -255,7 +293,7 @@ mod tests {
     #[test]
     fn clean_trims_dedups_caps() {
         let mut s = Settings {
-            games: (0..60).map(|i| SavedGame { name: format!(" g{i} "), place: "1".into() }).collect(),
+            games: (0..120).map(|i| SavedGame { name: format!(" g{i} "), place: "1".into() }).collect(),
             private_servers: vec![
                 PrivateServer { name: " A ".into(), link: " l ".into() },
                 PrivateServer { name: "a".into(), link: "l2".into() },
@@ -266,7 +304,7 @@ mod tests {
         };
         s.games.push(SavedGame { name: "x".into(), place: "  ".into() });
         clean(&mut s);
-        assert_eq!(s.games.len(), 50);
+        assert_eq!(s.games.len(), 100);
         assert_eq!(s.games[0].name, "g0");
         assert_eq!(s.private_servers, vec![PrivateServer { name: "A".into(), link: "l".into() }]);
         assert_eq!(s.groups, vec!["main", "alts"]);
@@ -280,12 +318,27 @@ mod tests {
     }
 
     #[test]
+    fn clean_caps_lengths_and_hotkeys() {
+        let mut s = Settings {
+            games: vec![SavedGame { name: "n".repeat(100), place: "p".repeat(500) }],
+            hotkeys: (0..30).map(|i| HotkeyBinding { action: format!("a{i}"), keys: "k".repeat(100) }).collect(),
+            ..Default::default()
+        };
+        clean(&mut s);
+        assert_eq!(s.games[0].name.len(), 60);
+        assert_eq!(s.games[0].place.len(), 300);
+        assert_eq!(s.hotkeys.len(), 20);
+        assert_eq!(s.hotkeys[0].keys.len(), 60);
+    }
+
+    #[test]
     fn corrupt_and_partial() {
         let d = tmp_dir();
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join("s.json");
         std::fs::write(&p, "{not json").unwrap();
         assert_eq!(load(&p), Settings::default());
+        assert_eq!(std::fs::read_to_string(d.join("s.json.bad")).unwrap(), "{not json");
         std::fs::write(&p, r#"{"auto_arrange":true,"extra":1}"#).unwrap();
         assert_eq!(load(&p), Settings { auto_arrange: true, ..Default::default() });
         std::fs::remove_dir_all(&d).ok();

@@ -1,0 +1,8 @@
+.dragh{cursor:grab;color:var(--dim);user-select:none;font-size:14px;letter-spacing:-3px;padding:4px 2px;display:none;transition:color .18s}
+.dragh:hover{color:var(--text)}
+.dragh:active{cursor:grabbing}
+#list.reorderable .dragh{display:inline-block}
+.acc.dragging{opacity:.45}
+.acc.drop-before{box-shadow:0 -3px 0 0 var(--c,var(--acc))}
+.acc.drop-after{box-shadow:0 3px 0 0 var(--c,var(--acc))}
+.acc:focus-visible{outline:2px solid var(--ring);outline-offset:2px}

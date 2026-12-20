@@ -111,7 +111,7 @@ pub async fn robux(client: &reqwest::Client, cookie: &str, user_id: u64) -> Resu
         .await
         .map_err(net_err)?;
     match r.status().as_u16() {
-        401 | 403 => return Err(RobloxError::CookieInvalid),
+        401 => return Err(RobloxError::CookieInvalid),
         200 => {}
         n => return Err(RobloxError::Other(format!("Roblox returned HTTP {n}"))),
     }

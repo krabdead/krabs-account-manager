@@ -8,6 +8,10 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="themes.css">
 <link rel="stylesheet" href="settings2.css">
+<link rel="stylesheet" href="accounts2.css">
+<link rel="stylesheet" href="reorder.css">
+<link rel="stylesheet" href="stats.css">
+<link rel="stylesheet" href="loginalerts.css">
 </head>
 <body>
 <div class="bg" aria-hidden="true"></div>
@@ -118,6 +122,7 @@
       <p id="histMeta" class="meta" aria-live="polite"></p>
       <button id="histClr" class="btn" type="button"><span class="lbl"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>Clear history</span></button>
     </header>
+    <section id="stats" class="stats glass" aria-label="Playtime stats"></section>
     <div id="histF" class="gbar" role="group" aria-label="Filter history"></div>
     <div id="histList" class="hlist"></div>
     <p id="histEmpty" class="empty hempty" hidden>No history yet — launches and rejoins show up here.</p>
@@ -190,7 +195,7 @@
     <button id="preNew" class="btn" type="button"><span class="lbl"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Save current as preset</span></button>
   </div>
   <div id="clrPop" class="pop glass" role="alertdialog" aria-label="Clear history" hidden>
-    <p>Clear all history? This cannot be undone.</p>
+    <p>Clear all history? This also resets playtime stats and cannot be undone.</p>
     <div class="row"><button id="clrNo" class="btn" type="button"><span class="lbl">Cancel</span></button><button id="clrOk" class="btn dangerbtn" type="button"><span class="lbl">Clear</span></button></div>
   </div>
   <div id="srvModal" class="mback" hidden>
@@ -214,5 +219,9 @@
 <script src="app.js"></script>
 <script src="themes.js"></script>
 <script src="settings2.js"></script>
+<script src="accounts2.js"></script>
+<script src="reorder.js"></script>
+<script src="loginalerts.js"></script>
+<script src="stats.js"></script>
 </body>
 </html>

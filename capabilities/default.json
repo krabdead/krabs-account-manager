@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window only; the remote login window gets no capability.",
+  "description": "Main window only; the remote login window gets no capability. Every command in generate_handler! needs its allow- entry here (build.rs checks).",
   "windows": ["main"],
-  "permissions": ["core:default", "core:window:allow-set-fullscreen", "core:window:allow-is-fullscreen"]
+  "permissions": ["core:default", "core:window:allow-set-fullscreen", "core:window:allow-is-fullscreen", "allow-playtime-stats", "allow-last-played", "allow-startup-info", "allow-create-password", "allow-unlock", "allow-lock", "allow-add-account", "allow-remove-account", "allow-launch-accounts", "allow-arrange-windows", "allow-close-all-roblox", "allow-get-settings", "allow-save-settings", "allow-change-password", "allow-reset-all", "allow-list-clients", "allow-dock-layout", "allow-undock-all", "allow-focus-client", "allow-close-client", "allow-check-update", "allow-install-update", "allow-update-account", "allow-reorder-accounts", "allow-account-status", "allow-expired-logins", "allow-apply-hotkeys", "allow-list-servers", "allow-avatars", "allow-game-info", "allow-export-data", "allow-save-download", "allow-import-data", "allow-relogin", "allow-get-history", "allow-clear-history", "allow-show-main", "allow-toggle-switcher", "allow-switcher-resize"]
 }

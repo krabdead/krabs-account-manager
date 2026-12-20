@@ -24,6 +24,7 @@ pub struct Watch {
 pub struct Rejoiner {
     watches: Vec<Watch>,
     last_launch: Option<Instant>,
+    closed: Vec<u64>, // closed by the user, waiting for take_closed()
 }
 
 impl Watch {
@@ -80,13 +81,21 @@ impl Rejoiner {
         self.watches.iter().any(|w| w.user_id == user_id && w.gave_up)
     }
 
+    /// Users whose client on_poll saw closed on purpose (now untracked); drains the list.
+    pub fn take_closed(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.closed)
+    }
+
     /// Accounts to relaunch now: at most one per call, none while `launching`.
     pub fn on_poll(
         &mut self,
         now: Instant,
         alive: impl Fn(u32) -> bool,
         launching: bool,
+        // shortcut: a crash right after the user clicked into the window looks like a close, upgrade by checking the exit code
+        user_closed: impl Fn(u32) -> bool,
     ) -> Vec<(u64, String)> {
+        let mut closed = vec![];
         for w in self.watches.iter_mut().filter(|w| !w.gave_up && !w.inflight && w.next_try.is_none()) {
             if alive(w.pid) {
                 if w.launched_at.is_some_and(|t| now.duration_since(t) > STABLE) {
@@ -94,6 +103,8 @@ impl Rejoiner {
                     w.fail_times.clear();
                     w.launched_at = None;
                 }
+            } else if user_closed(w.pid) {
+                closed.push(w.user_id);
             } else {
                 if w.launched_at.is_some_and(|t| now.duration_since(t) > STABLE) {
                     w.fails = 0;
@@ -103,6 +114,8 @@ impl Rejoiner {
                 w.record_failure(now);
             }
         }
+        self.watches.retain(|w| !closed.contains(&w.user_id));
+        self.closed.extend(closed);
         if launching || self.last_launch.is_some_and(|t| now.duration_since(t) < MIN_GAP) {
             return vec![];
         }
@@ -132,6 +145,14 @@ impl Rejoiner {
         }
     }
 
+    /// Relaunch skipped (launcher busy): try again in 5 s, no failure counted.
+    pub fn postpone(&mut self, user_id: u64, now: Instant) {
+        if let Some(w) = self.watches.iter_mut().find(|w| w.user_id == user_id) {
+            w.inflight = false;
+            w.next_try = Some(now + Duration::from_secs(5));
+        }
+    }
+
     /// Relaunch attempt failed.
     pub fn failed(&mut self, user_id: u64, now: Instant) {
         if let Some(w) = self.watches.iter_mut().find(|w| w.user_id == user_id) {
@@ -153,13 +174,44 @@ mod tests {
     fn up(_: u32) -> bool {
         true
     }
+    fn never(_: u32) -> bool {
+        false
+    }
+
+    #[test]
+    fn user_close_is_not_a_crash() {
+        let t = Instant::now();
+        let mut r = Rejoiner::new();
+        r.track(1, 10, "p".into());
+        r.track(2, 11, "q".into());
+        // only pid 10 was in the foreground just before dying
+        assert!(r.on_poll(t, dead, false, |p| p == 10).is_empty());
+        assert_eq!(r.take_closed(), vec![1]);
+        assert!(r.take_closed().is_empty());
+        assert_eq!(r.watches().len(), 1); // 2 still tracked, treated as crash
+        assert_eq!(r.on_poll(t + s(10), dead, false, never), vec![(2, "q".to_string())]);
+    }
+
+    #[test]
+    fn postpone_retries_without_failure() {
+        let t = Instant::now();
+        let mut r = Rejoiner::new();
+        r.track(1, 10, "p".into());
+        r.on_poll(t, dead, false, never);
+        assert_eq!(r.on_poll(t + s(10), dead, false, never).len(), 1);
+        r.postpone(1, t + s(10));
+        assert_eq!(r.watches()[0].fails, 1); // only the original death
+        assert!(r.on_poll(t + s(14), dead, false, never).is_empty());
+        assert_eq!(r.on_poll(t + s(28), dead, false, never).len(), 1); // 5 s up, MIN_GAP passed
+        assert_eq!(r.watches()[0].fails, 1);
+    }
 
     #[test]
     fn alive_does_nothing() {
         let t = Instant::now();
         let mut r = Rejoiner::new();
         r.track(1, 10, "p".into());
-        assert!(r.on_poll(t + s(500), up, false).is_empty());
+        assert!(r.on_poll(t + s(500), up, false, never).is_empty());
     }
 
     #[test]
@@ -167,11 +219,11 @@ mod tests {
         let t = Instant::now();
         let mut r = Rejoiner::new();
         r.track(1, 10, "place".into());
-        assert!(r.on_poll(t, dead, false).is_empty());
-        assert!(r.on_poll(t + s(9), dead, false).is_empty());
-        assert_eq!(r.on_poll(t + s(10), dead, false), vec![(1, "place".to_string())]);
+        assert!(r.on_poll(t, dead, false, never).is_empty());
+        assert!(r.on_poll(t + s(9), dead, false, never).is_empty());
+        assert_eq!(r.on_poll(t + s(10), dead, false, never), vec![(1, "place".to_string())]);
         // handed out once only
-        assert!(r.on_poll(t + s(30), dead, false).is_empty());
+        assert!(r.on_poll(t + s(30), dead, false, never).is_empty());
     }
 
     #[test]
@@ -179,9 +231,9 @@ mod tests {
         let t = Instant::now();
         let mut r = Rejoiner::new();
         r.track(1, 10, "p".into());
-        r.on_poll(t, dead, false);
+        r.on_poll(t, dead, false, never);
         r.untrack(1);
-        assert!(r.on_poll(t + s(60), dead, false).is_empty());
+        assert!(r.on_poll(t + s(60), dead, false, never).is_empty());
         assert!(r.watches().is_empty());
     }
 
@@ -190,9 +242,9 @@ mod tests {
         let t = Instant::now();
         let mut r = Rejoiner::new();
         r.track(1, 10, "p".into());
-        r.on_poll(t, dead, false);
-        assert!(r.on_poll(t + s(20), dead, true).is_empty());
-        assert_eq!(r.on_poll(t + s(22), dead, false).len(), 1);
+        r.on_poll(t, dead, false, never);
+        assert!(r.on_poll(t + s(20), dead, true, never).is_empty());
+        assert_eq!(r.on_poll(t + s(22), dead, false, never).len(), 1);
     }
 
     #[test]
@@ -201,15 +253,15 @@ mod tests {
         let mut r = Rejoiner::new();
         r.track(1, 10, "p".into());
         let mut now = t;
-        r.on_poll(now, dead, false); // death 1 -> +10
+        r.on_poll(now, dead, false, never); // death 1 -> +10
         for delay in [10u64, 30, 60, 120, 300] {
-            assert!(r.on_poll(now + s(delay - 1), dead, false).is_empty(), "early {delay}");
+            assert!(r.on_poll(now + s(delay - 1), dead, false, never).is_empty(), "early {delay}");
             now += s(delay);
-            assert_eq!(r.on_poll(now, dead, false).len(), 1, "due {delay}");
+            assert_eq!(r.on_poll(now, dead, false, never).len(), 1, "due {delay}");
             r.failed(1, now);
         }
         assert!(r.gave_up(1)); // 6 failures inside 10 min (520 s)
-        assert!(r.on_poll(now + s(1000), dead, false).is_empty());
+        assert!(r.on_poll(now + s(1000), dead, false, never).is_empty());
     }
 
     #[test]
@@ -218,10 +270,10 @@ mod tests {
         let mut r = Rejoiner::new();
         r.track(1, 10, "p".into());
         let mut now = t;
-        r.on_poll(now, dead, false);
+        r.on_poll(now, dead, false, never);
         for _ in 0..8 {
             now += s(400); // always past the 10 min window pile-up
-            r.on_poll(now, dead, false);
+            r.on_poll(now, dead, false, never);
             r.failed(1, now);
         }
         assert!(!r.gave_up(1));
@@ -234,12 +286,12 @@ mod tests {
         let mut r = Rejoiner::new();
         r.track(1, 10, "a".into());
         r.track(2, 11, "b".into());
-        r.on_poll(t, dead, false);
-        let first = r.on_poll(t + s(10), dead, false);
+        r.on_poll(t, dead, false, never);
+        let first = r.on_poll(t + s(10), dead, false, never);
         assert_eq!(first.len(), 1); // one per poll
-        assert!(r.on_poll(t + s(11), dead, false).is_empty());
-        assert!(r.on_poll(t + s(27), dead, false).is_empty()); // 17 s
-        assert_eq!(r.on_poll(t + s(28), dead, false).len(), 1); // 18 s
+        assert!(r.on_poll(t + s(11), dead, false, never).is_empty());
+        assert!(r.on_poll(t + s(27), dead, false, never).is_empty()); // 17 s
+        assert_eq!(r.on_poll(t + s(28), dead, false, never).len(), 1); // 18 s
     }
 
     #[test]
@@ -247,15 +299,15 @@ mod tests {
         let t = Instant::now();
         let mut r = Rejoiner::new();
         r.track(1, 10, "p".into());
-        r.on_poll(t, dead, false);
-        r.on_poll(t + s(10), dead, false);
+        r.on_poll(t, dead, false, never);
+        r.on_poll(t + s(10), dead, false, never);
         r.launched(1, 20, t + s(12));
         assert_eq!(r.watches()[0].pid, 20);
         assert_eq!(r.watches()[0].fails, 1);
-        r.on_poll(t + s(12 + 121), up, false);
+        r.on_poll(t + s(12 + 121), up, false, never);
         assert_eq!(r.watches()[0].fails, 0);
         // dies again: back to the 10 s grace
-        r.on_poll(t + s(200), dead, false);
+        r.on_poll(t + s(200), dead, false, never);
         assert_eq!(r.watches()[0].next_try, Some(t + s(210)));
     }
 
@@ -264,10 +316,10 @@ mod tests {
         let t = Instant::now();
         let mut r = Rejoiner::new();
         r.track(1, 10, "p".into());
-        r.on_poll(t, dead, false);
-        r.on_poll(t + s(10), dead, false);
+        r.on_poll(t, dead, false, never);
+        r.on_poll(t + s(10), dead, false, never);
         r.launched(1, 20, t + s(12));
-        r.on_poll(t + s(40), dead, false); // died within 2 min
+        r.on_poll(t + s(40), dead, false, never); // died within 2 min
         assert_eq!(r.watches()[0].next_try, Some(t + s(70))); // 30 s step
     }
 }

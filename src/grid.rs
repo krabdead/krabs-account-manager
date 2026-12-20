@@ -160,7 +160,7 @@ pub fn window_pid(hwnd: HWND) -> Option<u32> {
     }
 }
 
-/// True while the process still runs.
+/// True while the Roblox client still runs. Checks the exe too: a reused pid is not "alive".
 pub fn pid_alive(pid: u32) -> bool {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
@@ -168,7 +168,7 @@ pub fn pid_alive(pid: u32) -> bool {
             return false;
         }
         let mut code = 0u32;
-        let ok = GetExitCodeProcess(h, &mut code) != 0 && code == 259; // STILL_ACTIVE
+        let ok = GetExitCodeProcess(h, &mut code) != 0 && code == 259 && is_roblox_process(h); // 259 = STILL_ACTIVE
         CloseHandle(h);
         ok
     }
@@ -324,4 +324,10 @@ mod tests {
         assert_eq!(g.iter().map(|r| r.2 * r.3).sum::<i32>(), 1001 * 703);
         assert_eq!(g[2].0 + g[2].2, 1001);
         assert_eq!(g[5].1 + g[5].3, 703);
-    }}
+    }
+
+    #[test]
+    fn non_roblox_pid_is_not_alive() {
+        assert!(!super::pid_alive(std::process::id())); // test runner runs, but is not Roblox
+    }
+}

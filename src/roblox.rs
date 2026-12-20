@@ -159,6 +159,14 @@ pub enum LaunchTarget {
     Private { place_id: u64, link_code: String },
 }
 
+/// Place id a launch goes to; 0 when unknown (home, follow).
+pub fn place_of(t: &LaunchTarget) -> u64 {
+    match t {
+        LaunchTarget::Place(p) | LaunchTarget::Server { place_id: p, .. } | LaunchTarget::Private { place_id: p, .. } => *p,
+        _ => 0,
+    }
+}
+
 #[cfg(test)]
 pub fn build_launch_uri(ticket: &str, place_id: Option<u64>, browser_tracker_id: u64, launch_time_ms: u64) -> String {
     let t = place_id.map_or(LaunchTarget::Home, LaunchTarget::Place);

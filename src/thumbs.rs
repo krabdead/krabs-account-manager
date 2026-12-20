@@ -63,15 +63,23 @@ fn join(ids: &[u64]) -> String {
 }
 
 pub async fn avatars(client: &reqwest::Client, user_ids: &[u64]) -> Result<Vec<(u64, String)>, RobloxError> {
-    let mut out = Vec::new();
+    let (mut out, mut last_err) = (Vec::new(), None);
     for chunk in user_ids.chunks(100) {
         let url = format!(
             "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds={}&size=150x150&format=Png&isCircular=false",
             join(chunk)
         );
-        out.extend(parse_thumbs(&get_json(client, &url).await?));
+        // one bad chunk (rate limit) must not drop the others
+        match get_json(client, &url).await {
+            Ok(v) => out.extend(parse_thumbs(&v)),
+            Err(e) => last_err = Some(e),
+        }
     }
-    Ok(out)
+    // shortcut: a partial failure looks like "no avatar" for that chunk; fine below 100 accounts.
+    match last_err {
+        Some(e) if out.is_empty() => Err(e),
+        _ => Ok(out),
+    }
 }
 
 pub async fn games(client: &reqwest::Client, place_ids: &[u64]) -> Result<Vec<GameInfo>, RobloxError> {

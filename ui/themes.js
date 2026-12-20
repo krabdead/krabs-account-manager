@@ -66,12 +66,10 @@
   bk.querySelector('#bkExp').onclick = async (e) => {
     const j = await run(e.currentTarget, 'Exporting…', () => invoke('export_data'));
     if (j == null) return;
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([typeof j === 'string' ? j : JSON.stringify(j, null, 2)], { type: 'application/json' }));
-    a.download = `krabs-backup-${new Date().toLocaleDateString('en-CA')}.json`;
-    document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-    toast('Backup exported.', 'ok');
+    const name = `krabs-backup-${new Date().toLocaleDateString('en-CA')}.json`;
+    const text = typeof j === 'string' ? j : JSON.stringify(j, null, 2);
+    const path = await run(bk.querySelector('#bkExp'), 'Saving…', () => invoke('save_download', { name, text }));
+    if (path) toast('Backup saved to ' + path, 'ok');
   };
   bk.querySelector('#bkImp').onclick = () => { file.value = ''; file.click(); };
   file.onchange = async () => {

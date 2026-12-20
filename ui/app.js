@@ -169,7 +169,7 @@ function icon(d) {
 const statusMap = new Map(), stEls = new Map();
 let groupFilter = '';
 const knownGroups = () => [...new Set([...(settings.groups || []), ...accounts.map((a) => a.group).filter(Boolean)])];
-const shown = () => accounts.filter((a) => !groupFilter || a.group === groupFilter);
+const shown = () => { const l = accounts.filter((a) => !groupFilter || a.group === groupFilter); return window.Acc2 ? Acc2.apply(l) : l; };
 
 const PRES = { offline: ['', 'Offline'], online: ['on', 'Online'], ingame: ['game', 'In game'], instudio: ['studio', 'In Studio'], unknown: ['', 'Status unknown'] };
 function paintStatus(a) {
@@ -181,7 +181,7 @@ function paintStatus(a) {
   if (s.cookie_ok === false) {
     const b = document.createElement('span');
     b.className = 'badge';
-    b.append(icon(ICO.warn), 'Login expired — re-add');
+    b.append(icon(ICO.warn), 'Login expired');
     el.append(b);
     return;
   }
@@ -329,6 +329,7 @@ function render() {
   });
   syncAll();
   buildRejoin();
+  if (window.Acc2) Acc2.after();
 }
 
 function syncAll() {
@@ -358,6 +359,7 @@ async function refreshStatus(manual) {
     statusMap.clear();
     for (const s of r) statusMap.set(s.user_id, s);
     accounts.forEach(paintStatus);
+    if (window.Acc2) Acc2.status();
   } catch (e) { if (manual) toast(String(e), 'error'); }
   finally {
     statBusy = false;
@@ -474,19 +476,23 @@ $('lockNav').onclick = async () => {
   closeSrv(false);
   statusMap.clear();
   groupFilter = '';
+  window.Acc2?.reset();
   hist = []; histTok++; closePops();
   closeEdit(false);
+  settings = { auto_arrange: false, last_place: '', games: [], auto_rejoin: false, rejoin_accounts: [], private_servers: [], hotkeys: [], groups: [] };
+  try { applySettings(); renderPresets(); } catch {} // clears private links/presets from the hidden DOM
   $('pwOld').value = $('pwNew').value = $('pwNew2').value = $('pwErr').textContent = ''; // no passwords left in the locked page
   showLock();
 };
 
 async function doLaunch(btn, offer, jobId) {
-  if (!selected.size) {
+  // only accounts the user can see: selections hidden by search/filter must not launch
+  const ids = shown().filter((a) => selected.has(a.user_id)).map((a) => a.user_id);
+  if (!ids.length) {
     return offer ? toast('Select accounts on the Accounts page first.', 'error', { label: 'Go to Accounts', fn: () => showPage('acc') })
-      : toast('Select an account first.', 'error');
+      : toast(selected.size ? 'Selected accounts are hidden by search or filter.' : 'Select an account first.', 'error');
   }
   const place = $('place').value.trim(); // backend takes a String; '' = no place
-  const ids = accounts.filter((a) => selected.has(a.user_id)).map((a) => a.user_id);
   const follow = $('friend').value.trim().replace(/^@/, '');
   return launchIds(btn, ids, place, $('sameSrv').checked, follow, jobId);
 }
@@ -742,7 +748,7 @@ async function toggleFs(force) {
 $('dFull').onclick = () => toggleFs();
 document.addEventListener('keydown', (e) => {
   if (e.key === 'F11') { e.preventDefault(); if (!$('app').hidden || document.body.classList.contains('fs')) toggleFs(); }
-  else if (e.key === 'Escape' && document.body.classList.contains('fs')) toggleFs(false);
+  else if (e.key === 'Escape' && document.body.classList.contains('fs') && !e.defaultPrevented && $('prePop').hidden && $('clrPop').hidden) toggleFs(false);
 });
 $('dAcc').onclick = () => showPage('acc');
 $('dSw').onclick = () => invoke('toggle_switcher').catch((e) => toast(String(e), 'error'));
@@ -1119,7 +1125,7 @@ async function setHotkey(id, keys) {
   try { fails = await invoke('apply_hotkeys'); } catch (e) { fails = [['all', String(e)]]; }
   HK.forEach(([a]) => { hkEls[a].err.textContent = ''; });
   for (const [a, why] of fails) {
-    if (hkEls[a]) hkEls[a].err.textContent = why[0].toUpperCase() + why.slice(1) + '.';
+    if (hkEls[a]) hkEls[a].err.textContent = ((w) => w[0].toUpperCase() + w.slice(1))(String(why || 'failed')) + '.';
     else toast('Hotkeys: ' + why, 'error');
   }
 }
@@ -1135,7 +1141,7 @@ async function onHotkey(act) {
   if (!dashOn) {
     showPage('dash');
     await new Promise((r) => setTimeout(r, 0));
-    while (dashBusy) await new Promise((r) => setTimeout(r, 60));
+    for (let n = 0; dashBusy && n < 20; n++) await new Promise((r) => setTimeout(r, 60));
   }
   if (act === 'next_page' || act === 'prev_page') {
     dashPage = Math.max(0, Math.min(dashPages - 1, dashPage + (act === 'next_page' ? 1 : -1)));
@@ -1262,8 +1268,12 @@ const HKIND = {
   rejoin_failed: ['Rejoin failed', ICO.warn, 'warn'],
   gave_up: ['Gave up', ICO.warn, 'warn'],
   closed: ['Closed', 'M6 6l12 12M18 6L6 18', 'dim'],
+  crash: ['Crashed', ICO.warn, 'warn'],
+  login_expired: ['Login expired', ICO.warn, 'warn'],
+  relogin: ['Re-logged in', ICO.loop, 'ok'],
+  drop: ['Drop', 'M12 4l2.5 5.5L20 10l-4 4 1 6-5-3-5 3 1-6-4-4 5.5-.5z', 'ok'],
 };
-const HFILT = [['all', 'All', null], ['launch', 'Launches', ['launch', 'rejoin']], ['prob', 'Problems', ['rejoin_failed', 'gave_up']]];
+const HFILT = [['all', 'All', null], ['launch', 'Launches', ['launch', 'rejoin']], ['prob', 'Problems', ['rejoin_failed', 'gave_up', 'crash', 'login_expired']]];
 let hist = [], histFilter = 'all', histTok = 0;
 function fmtWhen(ts) {
   const d = new Date(ts * 1000), n = new Date(), day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
@@ -1324,6 +1334,7 @@ $('clrOk').onclick = async () => {
   if (!ok) return;
   hist = [];
   histRender();
+  document.dispatchEvent(new Event('histcleared'));
   toast('History cleared.', 'ok');
 };
 
@@ -1371,15 +1382,16 @@ async function checkUpdate() {
 // ---- boot ----
 (async () => {
   try {
+    const info = await invoke('startup_info'); // first: a failed listener must not hide the first-run setup screen
     const ev = window.__TAURI__.event;
-    await ev.listen('status', (e) => setStatus(String(e.payload)));
-    await ev.listen('hotkey', (e) => onHotkey(String(e.payload)));
-    await ev.listen('rejoined', (e) => toast('Rejoined ' + e.payload, 'ok'));
-    await ev.listen('history', () => { if (!$('pgHist').hidden) histLoad(); });
+    const on = async (n, f) => { try { await ev.listen(n, f); } catch (e) { console.error('listen ' + n, e); } };
+    await on('status', (e) => setStatus(String(e.payload)));
+    await on('hotkey', (e) => onHotkey(String(e.payload)));
+    await on('rejoined', (e) => toast('Rejoined ' + e.payload, 'ok'));
+    await on('history', () => { if (!$('pgHist').hidden) histLoad(); });
     // tray hide: backend already parked the docked windows; stop polling so nothing re-docks onto a hidden window
-    await ev.listen('window_hidden', () => { closePops(); stopDash(); });
-    await ev.listen('window_shown', () => { if (!$('app').hidden && !$('pgDash').hidden) startDash(); });
-    const info = await invoke('startup_info');
+    await on('window_hidden', () => { closePops(); stopDash(); });
+    await on('window_shown', () => { if (!$('app').hidden && !$('pgDash').hidden) startDash(); });
     needsSetup = info.needs_setup;
     showLock();
     if (info.multi_instance_warning) toast(info.multi_instance_warning, 'error');

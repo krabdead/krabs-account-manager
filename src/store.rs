@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq)]
 pub struct Account {
     pub user_id: u64,
     pub name: String,
@@ -21,6 +21,21 @@ pub struct Account {
     /// Hex like "#a855f7", or "".
     #[serde(default)]
     pub color: String,
+}
+
+// Hand-written so a stray {:?} can never print the cookie.
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Account")
+            .field("user_id", &self.user_id)
+            .field("name", &self.name)
+            .field("display_name", &self.display_name)
+            .field("cookie", &"<hidden>")
+            .field("group", &self.group)
+            .field("note", &self.note)
+            .field("color", &self.color)
+            .finish()
+    }
 }
 
 #[derive(Debug)]
@@ -126,6 +141,13 @@ pub fn load_accounts(password: &str, path: &Path) -> Result<Vec<Account>, StoreE
     serde_json::from_slice(&plain).map_err(|_| corrupt())
 }
 
+/// `accounts.dat.bak`: the previous file, kept by save_accounts.
+pub fn backup_path(path: &Path) -> PathBuf {
+    let mut bak = path.as_os_str().to_owned();
+    bak.push(".bak");
+    PathBuf::from(bak)
+}
+
 pub fn save_accounts(accounts: &[Account], password: &str, path: &Path) -> Result<(), StoreError> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(other("create dir"))?;
@@ -144,12 +166,22 @@ pub fn save_accounts(accounts: &[Account], password: &str, path: &Path) -> Resul
     f.flush().map_err(other("flush"))?;
     f.sync_all().map_err(other("sync"))?; // else power loss can leave an empty file after rename
     drop(f);
+    // keep the last good file: a bad save (bug, AV) can then be undone by hand. Best effort.
+    if path.exists() {
+        let _ = std::fs::copy(path, backup_path(path));
+    }
     std::fs::rename(&tmp, path).map_err(other("replace accounts file"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_hides_cookie() {
+        let a = Account { cookie: "SECRETCOOKIE".into(), ..Default::default() };
+        assert!(!format!("{a:?}").contains("SECRETCOOKIE"));
+    }
 
     fn tmp_path() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ram_store_{:016x}", OsRng.next_u64()));
@@ -189,6 +221,17 @@ mod tests {
         let p = tmp_path();
         save_accounts(&sample(), "pw", &p).unwrap();
         assert!(matches!(load_accounts("nope", &p), Err(StoreError::WrongPassword)));
+        std::fs::remove_dir_all(p.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn keeps_previous_as_bak() {
+        let p = tmp_path();
+        save_accounts(&sample()[..1], "pw", &p).unwrap();
+        assert!(!p.with_extension("dat.bak").exists());
+        save_accounts(&sample(), "pw", &p).unwrap();
+        assert_eq!(load_accounts("pw", &p.with_extension("dat.bak")).unwrap(), sample()[..1].to_vec());
+        assert_eq!(load_accounts("pw", &p).unwrap(), sample());
         std::fs::remove_dir_all(p.parent().unwrap()).ok();
     }
 

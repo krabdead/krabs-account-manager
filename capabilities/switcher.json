@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "switcher",
-  "description": "Mini switcher bar (local page only): events + dragging its own window.",
+  "description": "Mini switcher bar (local page only): events, dragging its own window, and only the commands switcher.js calls.",
   "windows": ["switcher"],
-  "permissions": ["core:default", "core:window:allow-start-dragging"]
+  "permissions": ["core:default", "core:window:allow-start-dragging", "allow-get-settings", "allow-avatars", "allow-focus-client", "allow-switcher-resize", "allow-list-clients", "allow-show-main", "allow-toggle-switcher"]
 }

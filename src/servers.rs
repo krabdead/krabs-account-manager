@@ -24,11 +24,13 @@ pub fn parse_private_link(text: &str) -> Option<PrivateLink> {
     let off = t.len() - rest.len();
     let (path, q) = t[off..].split_once('?')?;
     let q = q.split('#').next().unwrap_or("");
-    if path.to_ascii_lowercase() == "share" {
+    if path.eq_ignore_ascii_case("share") {
         let code = query_param(q, "code").filter(|c| code_ok(c))?;
         let ty = query_param(q, "type")?;
         return ty.eq_ignore_ascii_case("server").then(|| PrivateLink::Share { code: code.into() });
     }
+    // lowercase path: "/Games/" must not fall through to a public-game join
+    let path = path.to_ascii_lowercase();
     let tail = path.rsplit_once("games/")?.1;
     let n = tail.bytes().take_while(u8::is_ascii_digit).count();
     let place_id = tail[..n].parse().ok()?;
@@ -214,6 +216,10 @@ mod tests {
         assert_eq!(
             parse_private_link("https://www.roblox.com/share?code=AbCd9&type=Server"),
             Some(PrivateLink::Share { code: "AbCd9".into() })
+        );
+        assert_eq!(
+            parse_private_link("https://www.roblox.com/Games/42/N?privateServerLinkCode=XyZ"),
+            Some(PrivateLink::Direct { place_id: 42, link_code: "XyZ".into() })
         );
         for bad in [
             "https://www.roblox.com/games/123/Name",

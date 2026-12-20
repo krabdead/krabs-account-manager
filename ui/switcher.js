@@ -18,7 +18,8 @@
     const ids = [...new Set(clients.map((c) => c.user_id).filter((id) => id && !avatars.has(id)))];
     if (!ids.length) return;
     const r = await call('avatars', { userIds: ids });
-    const m = new Map(Array.isArray(r) ? r.map(([id, u]) => [Number(id), u]) : []); // Rust returns [[id, url], ...]
+    if (!Array.isArray(r)) return; // failed call: don't cache "none", retry next poll
+    const m = new Map(r.map(([id, u]) => [Number(id), u])); // Rust returns [[id, url], ...]
     ids.forEach((id) => avatars.set(id, m.get(Number(id)) || null));
   }
 

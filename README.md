@@ -12,6 +12,38 @@ Not affiliated with or endorsed by Roblox Corporation.
 
 ## Features
 
+### v2.0
+
+- **Games tab:** watch a specific game, such as Anime Pixel Legends. The app reads the text in the
+  Roblox window with Windows' built-in OCR (it only reads the screen, it never touches the game) and
+  spots rare drops from a checklist you choose
+- Rarity tiers with their own colours and sounds
+- Drop screenshots, with a gallery to look back at them
+- Drop stats
+- Discord alerts, with the drop screenshot attached
+- Account search, filter and sort, plus drag to reorder
+- Expired-login alerts and a "Log in again" button that keeps your labels
+- Playtime stats per account and per game on the History page
+- Fixes: closing Roblox with its own X no longer triggers auto-rejoin, mute keeps working during a
+  rejoin, the login window closes when the app goes to the tray, and re-adding an account keeps its labels
+
+### v1.2
+
+- Launch presets, session timer and a history of launches, crashes and rejoins
+- Mini always-on-top switcher bar to jump between accounts
+- Mute and slow down the Roblox windows you're not using (Windows volume and priority only)
+- Tray icon, close to tray, start with Windows, adjustable wait between launches
+- Password strength check and a themed update progress screen
+
+### v1.1
+
+- Server browser: pick a public server (players, ping) and send accounts there
+- Real Roblox avatars for accounts and icons for saved games
+- Themes: Obsidian, Crimson, Ocean, Emerald, Gold, plus a darker mode
+- Backup export/import of labels and settings (logins are never in the file)
+
+### v1.0
+
 - Save accounts behind one master password and launch many at once
 - Dashboard that docks the Roblox windows into the app, with pages and fullscreen
 - Same server for all, join a friend by username, private server links
@@ -19,16 +51,9 @@ Not affiliated with or endorsed by Roblox Corporation.
 - Groups, notes and colours for accounts
 - Auto-rejoin when a client crashes
 - Global hotkeys
-- Server browser: pick a public server (players, ping) and send accounts there
-- Real Roblox avatars for accounts and icons for saved games
-- Themes: Obsidian, Crimson, Ocean, Emerald, Gold, plus a darker mode
-- Backup export/import of labels and settings (logins are never in the file)
-- Launch presets, session timer and a history of launches, crashes and rejoins
-- Mini always-on-top switcher bar to jump between accounts
-- Mute and slow down the Roblox windows you're not using (Windows volume and priority only)
-- Tray icon, close to tray, start with Windows, adjustable wait between launches
-- Password strength check and a themed update progress screen
 - Automatic updates from this repository's releases (signed)
+
+See [CHANGELOG.md](CHANGELOG.md) for the full list.
 
 ## Good to know
 
@@ -39,6 +64,9 @@ Not affiliated with or endorsed by Roblox Corporation.
   or a puzzle) when you sign in, especially for new accounts or many logins in a short time. You solve
   it yourself in the login window; the app never skips or solves these checks. Launching many accounts
   quickly can also trigger checks, which is why there is a wait between launches.
+
+- **Drop detection needs a visible window.** The Games tab can only read Roblox windows that are
+  visible (docked in the Dashboard or open on screen), not minimized ones.
 
 ## Safety
 
