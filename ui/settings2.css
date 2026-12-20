@@ -1,0 +1,37 @@
+/* v1.2: update overlay, range slider, switch notes, password meter. Uses theme vars only. */
+.upo{position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:24px;background:radial-gradient(60% 55% at 50% 40%,color-mix(in srgb,var(--acc) 16%,transparent),transparent 70%),var(--bg);animation:upoIn .3s var(--ease) both}
+.upb{width:min(380px,100%);display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center;outline:none}
+.upb h2{font:600 21px/1.2 var(--fd);color:var(--text)}
+.upo .logo.big{width:96px;height:96px;margin-bottom:6px;animation:upoPulse 2.4s ease-in-out infinite;filter:drop-shadow(0 0 28px color-mix(in srgb,var(--acc) 60%,transparent))}
+body[data-theme]:not([data-theme=obsidian]) .upo .logo.big{filter:hue-rotate(var(--hr)) drop-shadow(0 0 28px hsl(var(--th) 90% 62%/.6))}
+.upbar{position:relative;width:100%;height:10px;border-radius:5px;overflow:hidden;background:rgba(6,4,11,.85);border:1px solid var(--line2);box-shadow:inset 0 1px 3px rgba(0,0,0,.6)}
+.upbar i{position:absolute;inset:0 auto 0 0;width:0;border-radius:5px;background:var(--pri);box-shadow:0 0 14px -2px var(--acc);transition:width .25s var(--ease)}
+.upo.ind .upbar i{width:40%!important;animation:upoInd 1.4s ease-in-out infinite;transition:none}
+.upo.inst .upbar i{animation:upoShine 1.6s linear infinite;background:linear-gradient(100deg,transparent 30%,rgba(255,255,255,.35) 50%,transparent 70%) 0 0/200% 100%,var(--pri)}
+.upm{display:flex;justify-content:space-between;width:100%;font-size:12.5px;min-height:18px;font-variant-numeric:tabular-nums}
+.upm span{margin-left:auto}.upm b{color:var(--text);font-weight:600}
+.ups{font-size:13px}
+@keyframes upoIn{from{opacity:0}}
+@keyframes upoPulse{50%{transform:scale(1.06)}}
+@keyframes upoInd{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
+@keyframes upoShine{to{background-position:-200% 0,0 0}}
+@media (prefers-reduced-motion:reduce){.upo,.upo .logo.big,.upo.ind .upbar i,.upo.inst .upbar i{animation:none!important}.upo.ind .upbar i{width:100%!important;opacity:.45}.upbar i{transition:none}}
+
+.sw .swn{display:block;font-size:11.5px;color:var(--dim)}
+.rg{display:flex;flex-direction:column;gap:10px;color:var(--muted)}
+.rgl{display:flex;justify-content:space-between}.rgl b{color:var(--text);font-variant-numeric:tabular-nums}
+.rg input[type=range]{--p:10%;-webkit-appearance:none;appearance:none;width:100%;height:22px;background:none;cursor:pointer;margin:0}
+.rg input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;border:1px solid var(--line2);background:linear-gradient(90deg,var(--acc) var(--p),rgba(6,4,11,.85) var(--p))}
+.rg input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-7px;border-radius:50%;background:#fff;border:2px solid var(--acc);box-shadow:0 0 12px -2px var(--acc)}
+.rg input[type=range]:focus-visible{outline:2px solid var(--ring);outline-offset:2px;border-radius:6px}
+
+.pwm{display:flex;flex-direction:column;gap:7px;margin:-2px 0 0}
+.pwb{display:flex;align-items:center;gap:5px}
+.pwb i{flex:1;height:5px;border-radius:3px;background:rgba(6,4,11,.85);border:1px solid var(--line);transition:background-color .2s}
+.pwm[data-lvl="0"] .pwb i.on{background:var(--bad)}.pwm[data-lvl="1"] .pwb i.on{background:var(--warn)}.pwm[data-lvl="2"] .pwb i.on{background:var(--ok)}
+.pwl{font-size:11.5px;font-weight:600;min-width:46px;text-align:right;color:var(--muted)}
+.pwr{list-style:none;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:3px 12px;font-size:11.5px;color:var(--dim)}
+.pwr li::before{content:"\25CB";margin-right:6px}
+.pwr li.ok{color:var(--muted)}.pwr li.ok::before{content:"\2713";color:var(--ok)}
+.pww{font-size:12px;color:var(--warn)}.pww:empty{display:none}
+@media (max-height:540px){.pwr{display:none}}

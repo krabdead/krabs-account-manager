@@ -474,6 +474,7 @@ $('lockNav').onclick = async () => {
   closeSrv(false);
   statusMap.clear();
   groupFilter = '';
+  hist = []; histTok++; closePops();
   closeEdit(false);
   $('pwOld').value = $('pwNew').value = $('pwNew2').value = $('pwErr').textContent = ''; // no passwords left in the locked page
   showLock();
@@ -487,11 +488,14 @@ async function doLaunch(btn, offer, jobId) {
   const place = $('place').value.trim(); // backend takes a String; '' = no place
   const ids = accounts.filter((a) => selected.has(a.user_id)).map((a) => a.user_id);
   const follow = $('friend').value.trim().replace(/^@/, '');
-  const errs = await run(btn, 'Launching…', () => invoke('launch_accounts', { userIds: ids, place, sameServer: $('sameSrv').checked, follow, ...(jobId ? { jobId } : {}) }));
+  return launchIds(btn, ids, place, $('sameSrv').checked, follow, jobId);
+}
+async function launchIds(btn, ids, place, sameServer, follow, jobId, quiet) {
+  const errs = await run(btn, 'Launching…', () => invoke('launch_accounts', { userIds: ids, place, sameServer, follow, ...(jobId ? { jobId } : {}) }));
   try { settings = await invoke('get_settings'); applySettings(); } catch {}
   if (!errs) return;
   if (errs.length) toast(errs.join('\n'), 'error');
-  else toast('Launched ' + ids.length + (ids.length > 1 ? ' accounts.' : ' account.'), 'ok');
+  else if (!quiet) toast('Launched ' + ids.length + (ids.length > 1 ? ' accounts.' : ' account.'), 'ok');
   if (errs.length < ids.length) showPage('dash'); // at least one started
 }
 $('launchBtn').onclick = () => doLaunch($('launchBtn'), false);
@@ -525,7 +529,10 @@ function showPage(p) {
   $('pgAcc').hidden = p !== 'acc';
   $('pgSet').hidden = p !== 'set';
   $('pgDash').hidden = p !== 'dash';
-  for (const [id, on] of [['navAcc', p === 'acc'], ['navDash', p === 'dash'], ['navSet', p === 'set']]) {
+  $('pgHist').hidden = p !== 'hist';
+  closePops();
+  if (p === 'hist') histLoad();
+  for (const [id, on] of [['navAcc', p === 'acc'], ['navDash', p === 'dash'], ['navSet', p === 'set'], ['navHist', p === 'hist']]) {
     $(id).classList.toggle('active', on);
     on ? $(id).setAttribute('aria-current', 'page') : $(id).removeAttribute('aria-current');
   }
@@ -536,6 +543,7 @@ function showPage(p) {
 $('navAcc').onclick = () => showPage('acc');
 $('navDash').onclick = () => showPage('dash');
 $('navSet').onclick = () => showPage('set');
+$('navHist').onclick = () => showPage('hist');
 
 // ---- dashboard (Roblox windows are docked over each tile body) ----
 let clients = [], dashOn = false, dashSig = '', dashPoll = 0, dashBusy = false, expanded = null, layoutT = 0, passT = 0, dashPage = 0, dashPages = 1, gridSize = '';
@@ -627,7 +635,10 @@ function dashRender() {
     tav.setAttribute('aria-hidden', 'true');
     tav.textContent = acc ? initials(acc) : '?';
     if (acc) { tav.dataset.av = acc.user_id; withImg(tav, avCache.get(acc.user_id)); }
-    h.append(...[dot, tav, who, rj].filter(Boolean),
+    const tm = document.createElement('span');
+    tm.className = 'tm';
+    tm.title = 'Session time';
+    h.append(...[dot, tav, who, tm, rj].filter(Boolean),
       tbtn('Focus window', IC.focus, 'f', () => clientCmd('focus_client', c.pid)),
       tbtn(isX ? 'Back to grid' : 'Expand', isX ? IC.collapse : IC.expand, 'e', toggle),
       tbtn(c.status === 'closed' ? 'Dismiss' : 'Close window', IC.close, 'x', () => clientCmd('close_client', c.pid)));
@@ -638,6 +649,7 @@ function dashRender() {
     return t;
   }));
   if (fp && fc) g.querySelector(`[data-pid="${fp}"] .${fc}`)?.focus(); // keep keyboard focus across poll re-renders
+  paintTimes();
   scheduleLayout();
   clearTimeout(passT); // second pass: frame borders read right after a restore can be stale
   passT = setTimeout(() => dashOn && sendLayout(), 600);
@@ -675,9 +687,27 @@ async function dashRefresh() {
   try {
     const c = await invoke('list_clients');
     const sig = JSON.stringify(c.map((x) => [x.pid, x.status, x.name, x.display_name, x.rejoin]));
-    if (dashOn && sig !== dashSig) { dashSig = sig; clients = c; dashRender(); }
+    if (dashOn) {
+      secsAt = Date.now();
+      if (sig !== dashSig) { dashSig = sig; clients = c; dashRender(); }
+      else { clients = c; paintTimes(); } // same tiles: only the session clocks move
+    }
   } catch {} finally { dashBusy = false; }
 }
+// session timer: "1h 04m" / "12m"; secs comes from each poll, between polls it is advanced locally
+let secsAt = Date.now();
+const fmtDur = (s) => { const m = Math.floor(s / 60); return m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : m < 1 ? '<1m' : m + 'm'; };
+function paintTimes() {
+  const add = Math.floor((Date.now() - secsAt) / 1000);
+  for (const c of clients) {
+    const el = $('dGrid').querySelector(`[data-pid="${c.pid}"] .tm`);
+    if (!el) continue;
+    const on = c.secs != null && c.status !== 'closed';
+    el.hidden = !on;
+    if (on) el.textContent = fmtDur(c.secs + add);
+  }
+}
+setInterval(() => { if (dashOn) paintTimes(); }, 30000);
 function startDash() {
   if (dashOn) return dashRefresh();
   dashOn = true;
@@ -715,6 +745,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'Escape' && document.body.classList.contains('fs')) toggleFs(false);
 });
 $('dAcc').onclick = () => showPage('acc');
+$('dSw').onclick = () => invoke('toggle_switcher').catch((e) => toast(String(e), 'error'));
 
 // ---- settings ----
 let settings = { auto_arrange: false, last_place: '', games: [], auto_rejoin: false, rejoin_accounts: [], private_servers: [], hotkeys: [], groups: [] };
@@ -726,6 +757,7 @@ function applySettings() {
   syncRejoin();
   syncHotkeys();
   renderGbar();
+  if (!$('prePop').hidden) renderPresets();
   loadGames(gamesOf().map((g) => g.place));
 }
 async function loadSettings() {
@@ -1027,7 +1059,7 @@ $('psForm').addEventListener('submit', async (e) => {
 });
 
 // ---- hotkeys ----
-const HK = [['next_page', 'Next page'], ['prev_page', 'Previous page'], ['focus_next', 'Focus next window'], ['close_all', 'Close all Roblox']];
+const HK = [['next_page', 'Next page'], ['prev_page', 'Previous page'], ['focus_next', 'Focus next window'], ['close_all', 'Close all Roblox'], ['toggle_switcher', 'Switcher bar']];
 const hkEls = {};
 const hkOf = (id) => (settings.hotkeys || []).find((h) => h.action === id)?.keys || '';
 const NAMED = { ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down', PageUp: 'PageUp', PageDown: 'PageDown', Home: 'Home', End: 'End', Space: 'Space' };
@@ -1093,6 +1125,7 @@ async function setHotkey(id, keys) {
 }
 let closeArmAt = 0, lastFocused = null;
 async function onHotkey(act) {
+  if (act === 'toggle_switcher') return invoke('toggle_switcher').catch((e) => toast(String(e), 'error')); // bar needs no unlock
   if ($('app').hidden) return;
   if (act === 'close_all') {
     if (Date.now() - closeArmAt < 3000) { closeArmAt = 0; return closeAll($('dClose')); }
@@ -1115,6 +1148,184 @@ async function onHotkey(act) {
     invoke('focus_client', { pid: lastFocused }).catch(() => {});
   }
 }
+
+// ---- popovers (presets, clear history) ----
+function closePops() {
+  $('prePop').hidden = $('clrPop').hidden = true;
+  $('preBtn').setAttribute('aria-expanded', 'false');
+}
+function placePop(p, btn, above) {
+  p.hidden = false;
+  const r = btn.getBoundingClientRect(), w = p.offsetWidth;
+  p.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + 'px';
+  if (above) { p.style.top = 'auto'; p.style.bottom = innerHeight - r.top + 8 + 'px'; p.style.maxHeight = Math.max(160, r.top - 16) + 'px'; }
+  else { p.style.bottom = 'auto'; p.style.top = Math.min(r.bottom + 6, innerHeight - p.offsetHeight - 8) + 'px'; }
+}
+document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#prePop,#clrPop,#preBtn,#histClr')) closePops(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || ($('prePop').hidden && $('clrPop').hidden)) return;
+  const b = $('prePop').hidden ? $('histClr') : $('preBtn');
+  closePops();
+  b.focus();
+});
+
+// ---- launch presets ----
+const presetsOf = () => settings.presets || [];
+let preEdit = -1; // index being renamed; -1 = saving a new preset
+function renderPresets() {
+  const l = presetsOf();
+  $('preEmpty').hidden = !!l.length;
+  $('preList').replaceChildren(...l.map((p, i) => {
+    const row = document.createElement('div'), go = document.createElement('button'), b = document.createElement('b'), s = document.createElement('span');
+    row.className = 'pr';
+    row.setAttribute('role', 'listitem');
+    go.type = 'button';
+    go.className = 'go';
+    const n = (p.user_ids || []).length, g = gameOf(p.place || '');
+    b.textContent = p.name;
+    s.textContent = `${n} account${n === 1 ? '' : 's'} · ` + (p.follow ? 'joins @' + p.follow : p.place ? (g ? g.name : p.place) : 'no place') + (p.same_server ? ' · same server' : '');
+    go.title = 'Launch ' + p.name;
+    go.append(b, s);
+    go.onclick = () => launchPreset(p);
+    const ed = document.createElement('button');
+    ed.type = 'button';
+    ed.className = 'ed';
+    ed.title = 'Rename';
+    ed.setAttribute('aria-label', 'Rename ' + p.name);
+    ed.append(icon(ICO.pencil));
+    ed.onclick = () => preForm(i);
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'rm';
+    rm.textContent = 'Delete';
+    rm.setAttribute('aria-label', 'Delete ' + p.name);
+    let t;
+    rm.onblur = () => { clearTimeout(t); rm.classList.remove('arm'); rm.textContent = 'Delete'; };
+    rm.onclick = () => {
+      if (!rm.classList.contains('arm')) { rm.classList.add('arm'); rm.textContent = 'Confirm?'; t = setTimeout(rm.onblur, 3000); return; }
+      clearTimeout(t);
+      saveSettings(rm, 'Removing…', (c) => ({ ...c, presets: (c.presets || []).filter((_, j) => j !== i) }), 'Deleted preset ' + p.name + '.');
+    };
+    row.append(go, ed, rm);
+    return row;
+  }));
+}
+async function launchPreset(p) {
+  const have = new Set(accounts.map((a) => a.user_id)), ids = (p.user_ids || []).filter((id) => have.has(id));
+  if (!ids.length) return toast(`Preset ${p.name} has no saved accounts left.`, 'error');
+  closePops();
+  toast(`Launching preset ${p.name} (${ids.length} account${ids.length > 1 ? 's' : ''})`);
+  await launchIds($('launchBtn'), ids, p.place || '', !!p.same_server, p.follow || '', null, true);
+}
+function preForm(i) {
+  preEdit = i;
+  $('preForm').hidden = false;
+  $('preNew').hidden = true;
+  $('preName').value = i >= 0 ? presetsOf()[i].name : 'Preset ' + (presetsOf().length + 1);
+  $('preName').focus();
+  $('preName').select();
+}
+const preFormClose = () => { $('preForm').hidden = true; $('preNew').hidden = false; };
+$('preBtn').onclick = () => {
+  if (!$('prePop').hidden) return closePops();
+  closePops();
+  renderPresets();
+  preFormClose();
+  $('preBtn').setAttribute('aria-expanded', 'true');
+  placePop($('prePop'), $('preBtn'), true);
+};
+$('preNew').onclick = () => {
+  if (!selected.size) return toast('Select accounts on the Accounts page first.', 'error');
+  preForm(-1);
+};
+$('preNo').onclick = () => { preFormClose(); $('preNew').focus(); };
+$('preName').onkeydown = (e) => { if (e.key === 'Escape') { e.stopPropagation(); $('preNo').click(); } };
+$('preForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = $('preName').value.trim(), i = preEdit;
+  if (!name) return;
+  const ids = accounts.filter((a) => selected.has(a.user_id)).map((a) => a.user_id);
+  const place = $('place').value.trim(), same_server = $('sameSrv').checked, follow = $('friend').value.trim().replace(/^@/, '');
+  const ok = await saveSettings($('preOk'), 'Saving…', (c) => {
+    const l = [...(c.presets || [])];
+    if (i >= 0 && l[i]) l[i] = { ...l[i], name }; else l.push({ name, user_ids: ids, place, same_server, follow });
+    return { ...c, presets: l };
+  }, i >= 0 ? 'Renamed preset.' : 'Saved preset ' + name + '.');
+  if (ok) { renderPresets(); preFormClose(); }
+});
+
+// ---- history ----
+const HKIND = {
+  launch: ['Launched', 'M8 5.5v13l10.5-6.5z', ''],
+  ended: ['Ended', 'M7 7h10v10H7z', 'dim'],
+  rejoin: ['Rejoined', ICO.loop, 'ok'],
+  rejoin_failed: ['Rejoin failed', ICO.warn, 'warn'],
+  gave_up: ['Gave up', ICO.warn, 'warn'],
+  closed: ['Closed', 'M6 6l12 12M18 6L6 18', 'dim'],
+};
+const HFILT = [['all', 'All', null], ['launch', 'Launches', ['launch', 'rejoin']], ['prob', 'Problems', ['rejoin_failed', 'gave_up']]];
+let hist = [], histFilter = 'all', histTok = 0;
+function fmtWhen(ts) {
+  const d = new Date(ts * 1000), n = new Date(), day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), diff = Math.round((day(n) - day(d)) / 864e5);
+  return diff === 0 ? 'Today ' + hm : diff === 1 ? 'Yesterday ' + hm : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + hm;
+}
+async function histLoad() {
+  if ($('app').hidden) return;
+  const tok = ++histTok;
+  try {
+    const r = await invoke('get_history', { limit: 200 });
+    if (tok !== histTok || $('app').hidden) return;
+    hist = r || [];
+  } catch (e) { return toast(String(e), 'error'); }
+  histRender();
+}
+function histRender() {
+  const kinds = HFILT.find((f) => f[0] === histFilter)[2], rows = hist.filter((h) => !kinds || kinds.includes(h.kind));
+  $('histF').replaceChildren(...HFILT.map(([k, label]) => {
+    const c = document.createElement('button');
+    c.type = 'button';
+    c.className = 'chip';
+    c.textContent = label;
+    c.setAttribute('aria-pressed', String(histFilter === k));
+    c.onclick = () => { histFilter = k; histRender(); };
+    return c;
+  }));
+  $('histClr').disabled = !hist.length;
+  $('histMeta').textContent = hist.length ? `${hist.length} event${hist.length > 1 ? 's' : ''}` : '';
+  $('histEmpty').hidden = rows.length > 0;
+  $('histEmpty').textContent = hist.length ? 'Nothing matches this filter.' : 'No history yet — launches and rejoins show up here.';
+  $('histList').replaceChildren(...rows.map((h) => {
+    const [word, d, cls] = HKIND[h.kind] || [h.kind, ICO.pencil, 'dim'];
+    const row = document.createElement('div'), av = document.createElement('div'), who = document.createElement('div'), b = document.createElement('b'), s = document.createElement('span'), k = document.createElement('span'), w = document.createElement('time');
+    row.className = 'hrow';
+    av.className = 'av sm';
+    av.setAttribute('aria-hidden', 'true');
+    av.textContent = initials({ name: h.name });
+    av.style.setProperty('--h', 250 + (Number(h.user_id) || 0) * 37 % 70);
+    if (h.user_id != null) { av.dataset.av = h.user_id; withImg(av, avCache.get(h.user_id)); }
+    who.className = 'who';
+    b.textContent = h.name || 'Unknown';
+    s.textContent = h.detail || '';
+    who.append(b, s);
+    k.className = 'hk ' + cls;
+    k.append(icon(d), word);
+    w.textContent = fmtWhen(h.ts);
+    w.dateTime = new Date(h.ts * 1000).toISOString();
+    row.append(av, who, k, w);
+    return row;
+  }));
+}
+$('histClr').onclick = () => { closePops(); placePop($('clrPop'), $('histClr'), false); $('clrNo').focus(); };
+$('clrNo').onclick = () => { closePops(); $('histClr').focus(); };
+$('clrOk').onclick = async () => {
+  const ok = await run($('clrOk'), 'Clearing…', async () => { await invoke('clear_history'); return true; });
+  closePops();
+  if (!ok) return;
+  hist = [];
+  histRender();
+  toast('History cleared.', 'ok');
+};
 
 // ---- updates (never blocks the app) ----
 let updShown = false;
@@ -1147,8 +1358,9 @@ async function checkUpdate() {
     now.textContent = 'Installing…';
     sm.textContent = 'Downloading. The app restarts when done.';
     if (!sm.isConnected) p.append(sm);
+    window.updOverlay?.show(u.version);
     try { await invoke('install_update'); }
-    catch (e) { t.classList.remove('busy2'); now.disabled = later.disabled = false; now.textContent = 'Update now'; sm.textContent = note; toast(String(e), 'error'); }
+    catch (e) { window.updOverlay?.hide(); t.classList.remove('busy2'); now.disabled = later.disabled = false; now.textContent = 'Update now'; sm.textContent = note; toast(String(e), 'error'); }
   };
   a.append(now, later);
   c.append(p, a);
@@ -1163,6 +1375,10 @@ async function checkUpdate() {
     await ev.listen('status', (e) => setStatus(String(e.payload)));
     await ev.listen('hotkey', (e) => onHotkey(String(e.payload)));
     await ev.listen('rejoined', (e) => toast('Rejoined ' + e.payload, 'ok'));
+    await ev.listen('history', () => { if (!$('pgHist').hidden) histLoad(); });
+    // tray hide: backend already parked the docked windows; stop polling so nothing re-docks onto a hidden window
+    await ev.listen('window_hidden', () => { closePops(); stopDash(); });
+    await ev.listen('window_shown', () => { if (!$('app').hidden && !$('pgDash').hidden) startDash(); });
     const info = await invoke('startup_info');
     needsSetup = info.needs_setup;
     showLock();

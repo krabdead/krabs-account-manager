@@ -91,6 +91,10 @@ impl Sessions {
         self.started.remove(&pid).map(|(u, t)| (u, t.elapsed()))
     }
 
+    pub fn pids(&self) -> Vec<u32> {
+        self.started.keys().copied().collect()
+    }
+
     pub fn elapsed_secs(&self, pid: u32) -> Option<u64> {
         self.started.get(&pid).map(|(_, t)| t.elapsed().as_secs())
     }

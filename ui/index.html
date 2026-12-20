@@ -7,6 +7,7 @@
 <link rel="icon" href="img/logo.png">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="themes.css">
+<link rel="stylesheet" href="settings2.css">
 </head>
 <body>
 <div class="bg" aria-hidden="true"></div>
@@ -53,6 +54,7 @@
     <p class="nlab" aria-hidden="true">Workspace</p>
     <button class="nav active" id="navAcc" data-act="accounts" aria-current="page"><svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c0-3.6 3.1-5.5 7-5.5s7 1.9 7 5.5"/></svg><span>Accounts</span></button>
     <button class="nav" id="navDash" data-act="dashboard"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="7" rx="1.5"/><rect x="3" y="13" width="8" height="7" rx="1.5"/><rect x="13" y="13" width="8" height="7" rx="1.5"/></svg><span>Dashboard</span></button>
+    <button class="nav" id="navHist" data-act="history"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span>History</span></button>
     <button class="nav" id="navSet" data-act="settings"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Settings</span></button>
     <p class="nlab" aria-hidden="true">Quick actions</p>
     <button class="nav" id="addBtn" data-act="add"><svg viewBox="0 0 24 24"><circle cx="10" cy="8.5" r="3.5"/><path d="M3.5 20c0-3.6 2.9-5.5 6.5-5.5 1.3 0 2.5.2 3.5.7M18 14v6M15 17h6"/></svg><span class="lbl">Add account</span></button>
@@ -89,6 +91,7 @@
       <input id="place" class="iplace" type="text" placeholder="Place ID, game or private server link (optional)" aria-label="Place ID, game link or private server link">
       <button id="srvBtn" class="btn" type="button" title="Browse servers" disabled><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h.01M7 17h.01"/></svg><span class="lbl">Servers</span></button>
       <button id="optBtn" class="btn" type="button" title="Launch options" aria-expanded="false" aria-controls="optRow"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span class="lbl">Options</span><i class="pip" hidden></i></button>
+      <button id="preBtn" class="btn" type="button" title="Launch presets" aria-haspopup="dialog" aria-expanded="false"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-3.5L6 20V5a1 1 0 0 1 1-1z"/></svg><span class="lbl">Presets</span></button>
       <button id="starBtn" class="btn" type="button" title="Save this place as a game"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg><span class="lbl">Save game</span></button>
       <button id="launchBtn" class="btn primary big" type="button"><svg class="ic fill" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg><span class="lbl">Launch selected</span></button>
     </footer>
@@ -101,12 +104,23 @@
       <span class="grp">
         <button id="dDock" class="btn sq" type="button" title="Re-dock windows"><span class="lbl"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.5-4.5M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5M20 20v-4h-4"/></svg><span class="t">Re-dock</span></span></button>
         <button id="dFull" class="btn sq" type="button" title="Fullscreen (F11)"><span class="lbl"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span class="t">Fullscreen</span></span></button>
+        <button id="dSw" class="btn sq" type="button" title="Switcher bar (always on top)"><span class="lbl"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="9" width="18" height="6" rx="3"/><path d="M8 12h.01M12 12h.01M16 12h.01"/></svg><span class="t">Switcher</span></span></button>
         <button id="dAcc" class="btn sq" type="button" title="Back to Accounts"><span class="lbl"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c0-3.6 3.1-5.5 7-5.5s7 1.9 7 5.5"/></svg><span class="t">Accounts</span></span></button>
       </span>
       <button id="dClose" class="btn warnbtn" type="button"><span class="lbl">Close all</span></button>
     </div>
     <p id="dEmpty" class="empty dempty" hidden>No Roblox windows yet — launch accounts to see them here.</p>
     <div id="dGrid" class="dgrid"></div>
+   </div>
+   <div id="pgHist" class="page" hidden>
+    <header class="top">
+      <div class="ttl"><p class="eyebrow">Activity</p><h2>History</h2></div>
+      <p id="histMeta" class="meta" aria-live="polite"></p>
+      <button id="histClr" class="btn" type="button"><span class="lbl"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>Clear history</span></button>
+    </header>
+    <div id="histF" class="gbar" role="group" aria-label="Filter history"></div>
+    <div id="histList" class="hlist"></div>
+    <p id="histEmpty" class="empty hempty" hidden>No history yet — launches and rejoins show up here.</p>
    </div>
    <div id="pgSet" class="page" hidden>
     <header class="top"><div class="ttl"><p class="eyebrow">Preferences</p><h2>Settings</h2></div></header>
@@ -164,6 +178,21 @@
     <div class="fl"><span id="edColL">Colour</span><div id="edCol" class="sws" role="radiogroup" aria-labelledby="edColL"></div></div>
     <div class="row"><button id="edCancel" class="btn" type="button"><span class="lbl">Cancel</span></button><button id="edSave" class="btn primary" type="button"><span class="lbl">Save</span></button></div>
   </div>
+  <div id="prePop" class="pop glass pre" role="dialog" aria-label="Launch presets" hidden>
+    <p class="eyebrow">Launch presets</p>
+    <div id="preList" class="gl" role="list"></div>
+    <p id="preEmpty" class="muted gempty">No presets yet. Select accounts, set a place, then save them here.</p>
+    <form id="preForm" class="row" autocomplete="off" hidden>
+      <input id="preName" type="text" placeholder="Preset name" aria-label="Preset name" maxlength="40">
+      <button id="preOk" class="btn primary" type="submit"><span class="lbl">Save</span></button>
+      <button id="preNo" class="btn" type="button"><span class="lbl">Cancel</span></button>
+    </form>
+    <button id="preNew" class="btn" type="button"><span class="lbl"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Save current as preset</span></button>
+  </div>
+  <div id="clrPop" class="pop glass" role="alertdialog" aria-label="Clear history" hidden>
+    <p>Clear all history? This cannot be undone.</p>
+    <div class="row"><button id="clrNo" class="btn" type="button"><span class="lbl">Cancel</span></button><button id="clrOk" class="btn dangerbtn" type="button"><span class="lbl">Clear</span></button></div>
+  </div>
   <div id="srvModal" class="mback" hidden>
     <div class="mdl glass" role="dialog" aria-modal="true" aria-labelledby="srvTitle">
       <div class="mh">
@@ -184,5 +213,6 @@
 <div id="toasts" class="toasts" aria-live="polite"></div>
 <script src="app.js"></script>
 <script src="themes.js"></script>
+<script src="settings2.js"></script>
 </body>
 </html>

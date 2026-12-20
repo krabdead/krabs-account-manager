@@ -23,6 +23,11 @@ Not affiliated with or endorsed by Roblox Corporation.
 - Real Roblox avatars for accounts and icons for saved games
 - Themes: Obsidian, Crimson, Ocean, Emerald, Gold, plus a darker mode
 - Backup export/import of labels and settings (logins are never in the file)
+- Launch presets, session timer and a history of launches, crashes and rejoins
+- Mini always-on-top switcher bar to jump between accounts
+- Mute and slow down the Roblox windows you're not using (Windows volume and priority only)
+- Tray icon, close to tray, start with Windows, adjustable wait between launches
+- Password strength check and a themed update progress screen
 - Automatic updates from this repository's releases (signed)
 
 ## Good to know

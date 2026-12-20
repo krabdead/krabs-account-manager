@@ -8,7 +8,7 @@ mod servers;
 mod hotkeys;
 mod rejoin;
 mod thumbs;
-#[allow(dead_code)]
+mod background;
 mod history;
 
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,8 @@ struct ClientInfo {
     status: String,
     /// "" | "watching" (auto-rejoin on) | "gave_up"
     rejoin: String,
+    /// seconds since this app launched it (None for windows it didn't launch)
+    secs: Option<u64>,
 }
 
 struct AppState {
@@ -71,6 +73,16 @@ struct AppState {
     /// where each auto-rejoin account goes back to
     targets: Mutex<HashMap<u64, roblox::LaunchTarget>>,
     hotkeys: Mutex<Option<hotkeys::Hotkeys>>,
+    history: Mutex<history::History>,
+    sessions: Mutex<history::Sessions>,
+    /// set in setup; lets helpers that only get &AppState emit events
+    app: std::sync::OnceLock<tauri::AppHandle>,
+    /// quiet_background on? (mirrors settings so the 1 s loop needn't read the file)
+    quiet: std::sync::atomic::AtomicBool,
+    /// pid currently treated as "in front" by quiet mode (None = nothing applied, Some(0) = none in front, all quiet)
+    quiet_front: Mutex<Option<u32>>,
+    /// set by the tray's Quit so CloseRequested really closes even with close_to_tray
+    quitting: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Serialize, Clone)]
@@ -475,6 +487,46 @@ async fn resolve_target(
     })
 }
 
+fn describe(t: &roblox::LaunchTarget) -> String {
+    use roblox::LaunchTarget as T;
+    match t {
+        T::Home => "Roblox home".into(),
+        T::Place(p) => format!("Place {p}"),
+        T::Server { place_id, .. } => format!("Picked server in place {place_id}"),
+        T::Follow { user_id } => format!("Joined user {user_id}"),
+        T::Private { place_id, .. } => format!("Private server in place {place_id}"),
+    }
+}
+
+fn fmt_dur(d: Duration) -> String {
+    let m = d.as_secs() / 60;
+    if m >= 60 { format!("{}h {:02}m", m / 60, m % 60) } else { format!("{m}m") }
+}
+
+/// Appends to the history log (saved to disk) and tells the UI to refresh. Never fails.
+fn log_event(state: &AppState, user_id: Option<u64>, name: &str, kind: &str, detail: String) {
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if let Ok(mut h) = state.history.lock() {
+        h.push(history::Event { ts, user_id, name: name.to_string(), kind: kind.to_string(), detail });
+        let _ = h.save(&history::history_file());
+    }
+    if let Some(app) = state.app.get() {
+        let _ = app.emit("history", ());
+    }
+}
+
+#[tauri::command]
+fn get_history(limit: Option<usize>, state: State<'_, AppState>) -> Vec<history::Event> {
+    state.history.lock().map(|h| h.recent(limit.unwrap_or(200).min(500))).unwrap_or_default()
+}
+
+#[tauri::command]
+fn clear_history(state: State<'_, AppState>) -> Result<(), String> {
+    let mut h = state.history.lock().map_err(|e| e.to_string())?;
+    h.clear();
+    h.save(&history::history_file())
+}
+
 /// Launches one account and waits up to `wait_secs` for its window; returns its pid when found.
 async fn launch_one(
     state: &AppState,
@@ -495,6 +547,10 @@ async fn launch_one(
                 c.retain(|c| c.pid != pid && !(c.user_id == Some(a.user_id) && !grid::pid_alive(c.pid)));
                 c.push(Client { pid, hwnd, user_id: Some(a.user_id), name: a.name.clone(), display_name: a.display_name.clone() });
             }
+            if let Ok(mut s) = state.sessions.lock() {
+                s.start(pid, a.user_id);
+            }
+            log_event(state, Some(a.user_id), &a.name, "launch", describe(target));
             return Ok(Some(pid));
         }
     }
@@ -532,7 +588,8 @@ async fn launch_accounts(
     for (i, a) in picked.iter().enumerate() {
         if let Some(t) = last_start {
             // quick back-to-back launches trigger Roblox's bot check more
-            tokio::time::sleep(Duration::from_secs(18).saturating_sub(t.elapsed())).await;
+            let gap = Duration::from_secs(st0.launch_delay_secs.clamp(10, 120) as u64);
+            tokio::time::sleep(gap.saturating_sub(t.elapsed())).await;
         }
         let _ = app.emit("status", format!("Launching {}…", a.name));
         last_start = Some(Instant::now());
@@ -605,7 +662,8 @@ fn undock_all_inner(state: &AppState) {
 fn apply(state: &AppState, window: &tauri::WebviewWindow) -> Result<(), String> {
     let tiles = state.layout.lock().map_err(|e| e.to_string())?.clone();
     // minimized: inner_position is ~-32000; placing there would strand Roblox off-screen
-    if tiles.is_empty() || window.is_minimized().unwrap_or(false) {
+    // hidden in the tray: docking onto an invisible owner would strand Roblox
+    if tiles.is_empty() || window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(true) {
         return Ok(());
     }
     let clients = state.clients.lock().map_err(|e| e.to_string())?.clone();
@@ -639,6 +697,8 @@ async fn list_clients(state: State<'_, AppState>) -> Result<Vec<ClientInfo>, Str
         state.rejoin.lock().map(|r| r.watches().iter().map(|w| (w.user_id, w.gave_up)).collect()).unwrap_or_default();
     let wins = grid::roblox_windows().unwrap_or_default();
     let mut cs = state.clients.lock().map_err(|e| e.to_string())?;
+    // lock order: clients -> sessions (nothing takes them the other way round)
+    let sess = state.sessions.lock().map_err(|e| e.to_string())?;
     for (pid, h) in &wins {
         if !cs.iter().any(|c| c.pid == *pid) {
             cs.push(Client {
@@ -675,6 +735,7 @@ async fn list_clients(state: State<'_, AppState>) -> Result<Vec<ClientInfo>, Str
                     None => "",
                 }
                 .into(),
+                secs: sess.elapsed_secs(c.pid),
             }
         })
         .collect())
@@ -687,8 +748,25 @@ fn dock_layout(tiles: Vec<Tile>, window: tauri::WebviewWindow, state: State<'_, 
 }
 
 #[tauri::command]
+/// Leaving the Dashboard: minimize the docked windows (they come back on return) instead of leaving them
+/// floating over the other pages.
 fn undock_all(state: State<'_, AppState>) {
-    undock_all_inner(&state);
+    park_docked(&state);
+}
+
+fn park_docked(state: &AppState) {
+    let docked: Vec<u32> = state.layout.lock().map(|l| l.iter().map(|t| t.pid).collect()).unwrap_or_default();
+    if let Ok(c) = state.clients.lock() {
+        let hs: Vec<HWND> = c
+            .iter()
+            .filter(|c| c.hwnd != 0 && docked.contains(&c.pid) && grid::window_pid(c.hwnd as HWND) == Some(c.pid))
+            .map(|c| c.hwnd as HWND)
+            .collect();
+        grid::park(&hs);
+    }
+    if let Ok(mut l) = state.layout.lock() {
+        l.clear();
+    }
 }
 
 #[tauri::command]
@@ -702,12 +780,17 @@ fn focus_client(pid: u32, state: State<'_, AppState>) {
 #[tauri::command]
 fn close_client(pid: u32, state: State<'_, AppState>) {
     // closed on purpose: never auto-rejoin it
-    let uid = state.clients.lock().ok().and_then(|c| c.iter().find(|c| c.pid == pid).and_then(|c| c.user_id));
+    let who = state.clients.lock().ok().and_then(|c| c.iter().find(|c| c.pid == pid).map(|c| (c.user_id, c.name.clone())));
+    let uid = who.as_ref().and_then(|w| w.0);
     if let (Some(uid), Ok(mut r)) = (uid, state.rejoin.lock()) {
         r.untrack(uid);
     }
     if grid::pid_alive(pid) {
-        grid::kill_roblox(pid);
+        if grid::kill_roblox(pid) {
+            let dur = state.sessions.lock().ok().and_then(|mut s| s.end(pid)).map(|(_, d)| fmt_dur(d));
+            let name = who.map(|w| w.1).unwrap_or_else(|| "Roblox".into());
+            log_event(state.inner(), uid, &name, "closed", dur.map(|d| format!("Closed after {d}")).unwrap_or_default());
+        }
     } else if let Ok(mut c) = state.clients.lock() {
         c.retain(|c| c.pid != pid); // dismiss the closed entry
     }
@@ -751,7 +834,184 @@ fn save_settings(mut settings: settings::Settings, state: State<'_, AppState>) -
             *r = rejoin::Rejoiner::new();
         }
     }
+    state.quiet.store(settings.quiet_background, std::sync::atomic::Ordering::Relaxed);
+    if let Err(e) = set_autostart(settings.start_with_windows) {
+        return Err(format!("Settings saved, but start with Windows failed: {e}"));
+    }
     Ok(settings)
+}
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "KrabsAccountManager";
+
+/// Adds/removes this exe in HKCU\...\Run (no admin needed). The `--autostart` flag lets the app
+/// start hidden in the tray when start_minimized is on.
+fn set_autostart(on: bool) -> Result<(), String> {
+    use windows_sys::Win32::System::Registry::{RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+    let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (key, name) = (w(RUN_KEY), w(RUN_VALUE));
+    // SAFETY: all strings are NUL-terminated UTF-16 that outlive the calls
+    unsafe {
+        if on {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let data = w(&format!("\"{}\" --autostart", exe.display()));
+            let rc = RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, data.as_ptr().cast(), (data.len() * 2) as u32);
+            if rc != 0 {
+                return Err(format!("registry error {rc}"));
+            }
+        } else {
+            let rc = RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr());
+            if rc != 0 && rc != 2 {
+                // 2 = ERROR_FILE_NOT_FOUND: already off
+                return Err(format!("registry error {rc}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every second while quiet_background is on: the Roblox window in front plays normally, the others are
+/// muted and get low CPU priority. Turning it off restores everything once.
+fn quiet_tick(state: &AppState, n: u64) {
+    use std::sync::atomic::Ordering;
+    let on = state.quiet.load(Ordering::Relaxed);
+    let Ok(mut front) = state.quiet_front.lock() else { return };
+    if !on && front.is_none() {
+        return;
+    }
+    let pids: Vec<u32> = state
+        .clients
+        .lock()
+        .map(|c| c.iter().filter(|c| grid::pid_alive(c.pid)).map(|c| c.pid).collect())
+        .unwrap_or_default();
+    if !on {
+        for &p in &pids {
+            let _ = background::set_muted(p, false);
+            let _ = background::set_low_priority(p, false);
+        }
+        *front = None;
+        return;
+    }
+    // only Roblox windows count as "in front"; clicking the app itself keeps the last one
+    let fg = grid::foreground_pid().filter(|p| pids.contains(p));
+    let want = fg.or(*front).unwrap_or(0);
+    if *front == Some(want) {
+        // every 10 s: catch clients launched since, or whose audio session appeared late
+        // (set_muted = COM init + session enumeration, too heavy to run every second per client)
+        if n % 10 == 0 {
+            for &p in pids.iter().filter(|&&p| p != want) {
+                let _ = background::set_muted(p, true);
+                let _ = background::set_low_priority(p, true);
+            }
+        }
+        return;
+    }
+    for &p in &pids {
+        let bg = p != want;
+        let _ = background::set_muted(p, bg);
+        let _ = background::set_low_priority(p, bg);
+    }
+    *front = Some(want);
+}
+
+/// Ends session timers of clients that died and logs them ("ended").
+fn session_tick(state: &AppState) {
+    let ended: Vec<(u32, u64, Duration)> = {
+        let Ok(mut s) = state.sessions.lock() else { return };
+        let dead: Vec<u32> = s.pids().into_iter().filter(|&p| !grid::pid_alive(p)).collect();
+        dead.into_iter().filter_map(|p| s.end(p).map(|(u, d)| (p, u, d))).collect()
+    };
+    for (_, uid, d) in ended {
+        let name = state
+            .session
+            .lock()
+            .ok()
+            .and_then(|s| s.accounts.iter().find(|a| a.user_id == uid).map(|a| a.name.clone()))
+            .unwrap_or_else(|| "Roblox".into());
+        log_event(state, Some(uid), &name, "ended", format!("Played {}", fmt_dur(d)));
+    }
+}
+
+#[tauri::command]
+fn show_main(app: tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        let _ = app.emit("window_shown", ());
+    }
+}
+
+/// Tray icon: left click opens the app; menu has Open / Switcher bar / Quit (Quit also closes Roblox).
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let open = MenuItem::with_id(app, "open", "Open Krab's Account Manager", true, None::<&str>)?;
+    let sw = MenuItem::with_id(app, "switcher", "Switcher bar", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit (closes Roblox)", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &sw, &quit])?;
+    let mut b = TrayIconBuilder::with_id("main")
+        .tooltip("Krab's Account Manager")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, ev| match ev.id().as_ref() {
+            "open" => show_main(app.clone()),
+            "switcher" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = toggle_switcher(app).await;
+                });
+            }
+            "quit" => {
+                app.state::<AppState>().quitting.store(true, std::sync::atomic::Ordering::Relaxed);
+                match app.get_webview_window("main") {
+                    Some(w) => {
+                        let _ = w.close(); // runs the normal close path: undock + close Roblox
+                    }
+                    None => app.exit(0),
+                }
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, ev| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                show_main(tray.app_handle().clone());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        b = b.icon(icon.clone());
+    }
+    b.build(app)?;
+    Ok(())
+}
+
+/// Opens or closes the small always-on-top account switcher bar.
+/// async: building a webview inside a sync command deadlocks on Windows (WebView2).
+#[tauri::command]
+async fn toggle_switcher(app: tauri::AppHandle) -> Result<bool, String> {
+    if let Some(w) = app.get_webview_window("switcher") {
+        let _ = w.close();
+        return Ok(false);
+    }
+    WebviewWindowBuilder::new(&app, "switcher", WebviewUrl::App("switcher.html".into()))
+        .title("Krab switcher")
+        .inner_size(420.0, 64.0)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn switcher_resize(width: f64, app: tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("switcher") {
+        let _ = w.set_size(tauri::LogicalSize::new(width.clamp(160.0, 900.0), 64.0));
+    }
 }
 
 /// (Re)registers the global hotkeys from settings; each press emits a "hotkey" event with its action.
@@ -790,11 +1050,19 @@ fn apply_hotkeys(app: tauri::AppHandle) -> Vec<(String, String)> {
     start_hotkeys(&app)
 }
 
-/// Every 2 s: relaunch auto-rejoin accounts whose client died (policy in rejoin.rs), one at a time.
+/// Every second: quiet mode; every 2 s: session timers + relaunch auto-rejoin accounts whose client died
+/// (policy in rejoin.rs), one at a time.
 async fn rejoin_loop(app: tauri::AppHandle) {
+    let mut n = 0u64;
     loop {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
         let state = app.state::<AppState>();
+        n += 1;
+        quiet_tick(&state, n);
+        if n % 2 != 0 {
+            continue;
+        }
+        session_tick(&state);
         // hold while locked (no cookies) or while another launch runs
         let hold = state.session.lock().map(|s| s.password.is_none() || s.busy).unwrap_or(true);
         let due = state.rejoin.lock().map(|mut r| r.on_poll(Instant::now(), grid::pid_alive, hold)).unwrap_or_default();
@@ -815,11 +1083,19 @@ async fn rejoin_loop(app: tauri::AppHandle) {
             };
             let _ = app.emit("status", format!("Rejoining {}…", a.name));
             let res = launch_one(&state, &a, &t, 30).await;
-            if let Ok(mut r) = state.rejoin.lock() {
+            let ok = matches!(res, Ok(Some(_)));
+            let gave_up = if let Ok(mut r) = state.rejoin.lock() {
                 match res {
                     Ok(Some(pid)) => r.launched(uid, pid, Instant::now()),
                     _ => r.failed(uid, Instant::now()),
                 }
+                r.watches().iter().any(|w| w.user_id == uid && w.gave_up)
+            } else {
+                false
+            };
+            log_event(&state, Some(uid), &a.name, if ok { "rejoin" } else { "rejoin_failed" }, describe(&t));
+            if gave_up {
+                log_event(&state, Some(uid), &a.name, "gave_up", "Too many crashes in 10 minutes".into());
             }
             let _ = app.emit("rejoined", a.name.clone());
             let _ = app.emit("status", "Ready");
@@ -886,7 +1162,30 @@ async fn install_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Re
     use tauri_plugin_updater::UpdaterExt;
     let u = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
     let u = u.ok_or("You're already on the newest version")?;
-    let bytes = u.download(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    // "update_progress" {stage, done, total} drives the themed progress screen; throttled to ~10/s
+    #[derive(Serialize, Clone)]
+    struct Progress {
+        stage: &'static str,
+        done: u64,
+        total: Option<u64>,
+    }
+    let (mut done, mut last) = (0u64, Instant::now() - Duration::from_secs(1));
+    let a = app.clone();
+    let _ = app.emit("update_progress", Progress { stage: "downloading", done: 0, total: None });
+    let bytes = u
+        .download(
+            move |chunk, total| {
+                done += chunk as u64;
+                if last.elapsed() >= Duration::from_millis(100) || total == Some(done) {
+                    last = Instant::now();
+                    let _ = a.emit("update_progress", Progress { stage: "downloading", done, total });
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("update_progress", Progress { stage: "installing", done: bytes.len() as u64, total: Some(bytes.len() as u64) });
     undock_all_inner(&state);
     u.install(bytes).map_err(|e| e.to_string())?;
     app.restart();
@@ -906,11 +1205,28 @@ pub fn run() {
             rejoin: Mutex::new(rejoin::Rejoiner::new()),
             targets: Mutex::new(HashMap::new()),
             hotkeys: Mutex::new(None),
+            history: Mutex::new(history::History::load(&history::history_file())),
+            sessions: Mutex::new(history::Sessions::default()),
+            app: std::sync::OnceLock::new(),
+            quiet: std::sync::atomic::AtomicBool::new(settings::load(&settings::settings_file()).quiet_background),
+            quiet_front: Mutex::new(None),
+            quitting: std::sync::atomic::AtomicBool::new(false),
         })
         .setup(|app| {
             let h = app.handle().clone();
+            let _ = app.state::<AppState>().app.set(h.clone());
             tauri::async_runtime::spawn(rejoin_loop(h));
             start_hotkeys(app.handle());
+            build_tray(app)?;
+            let st = settings::load(&settings::settings_file());
+            if st.start_with_windows {
+                let _ = set_autostart(true); // keep the Run entry pointing at the current exe
+            }
+            if st.start_minimized && std::env::args().any(|a| a == "--autostart") {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
             Ok(())
         })
         // closing the main window quits, even if the login window is still open
@@ -922,10 +1238,23 @@ pub fn run() {
             match e {
                 tauri::WindowEvent::Destroyed => app.exit(0),
                 // closing the app closes Roblox too (user's choice); undock first in case a kill is refused
-                tauri::WindowEvent::CloseRequested { .. } => {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
                     let st = app.state::<AppState>();
+                    let to_tray = settings::load(&settings::settings_file()).close_to_tray
+                        && !st.quitting.load(std::sync::atomic::Ordering::Relaxed);
+                    if to_tray {
+                        // keep running in the tray; minimize docked Roblox so it doesn't float without the app
+                        api.prevent_close();
+                        park_docked(&st);
+                        let _ = w.hide();
+                        let _ = app.emit("window_hidden", ());
+                        return;
+                    }
                     undock_all_inner(&st);
                     kill_all_roblox(&st);
+                    if let Some(s) = app.get_webview_window("switcher") {
+                        let _ = s.close();
+                    }
                 }
                 tauri::WindowEvent::Moved(_)
                 | tauri::WindowEvent::Resized(_)
@@ -965,7 +1294,12 @@ pub fn run() {
             avatars,
             game_info,
             export_data,
-            import_data
+            import_data,
+            get_history,
+            clear_history,
+            show_main,
+            toggle_switcher,
+            switcher_resize
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -143,6 +143,12 @@ pub fn recover_all() {
 
 
 /// Owning thread's process id of `hwnd`, None if the window is gone.
+/// Process id of the window the user is in (foreground), if any.
+pub fn foreground_pid() -> Option<u32> {
+    // SAFETY: GetForegroundWindow has no preconditions; window_pid checks IsWindow
+    window_pid(unsafe { GetForegroundWindow() })
+}
+
 pub fn window_pid(hwnd: HWND) -> Option<u32> {
     unsafe {
         if IsWindow(hwnd) == 0 {

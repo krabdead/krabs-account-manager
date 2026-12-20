@@ -26,6 +26,8 @@ pub struct Settings {
     pub start_with_windows: bool,
     pub start_minimized: bool,
     pub close_to_tray: bool,
+    /// Mute + lower the priority of Roblox windows that aren't in front.
+    pub quiet_background: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -56,7 +58,7 @@ pub struct HotkeyBinding {
 }
 
 pub fn default_hotkeys() -> Vec<HotkeyBinding> {
-    [("next_page", "Ctrl+Alt+Right"), ("prev_page", "Ctrl+Alt+Left"), ("focus_next", "Ctrl+Alt+Down"), ("close_all", "")]
+    [("next_page", "Ctrl+Alt+Right"), ("prev_page", "Ctrl+Alt+Left"), ("focus_next", "Ctrl+Alt+Down"), ("close_all", ""), ("toggle_switcher", "")]
         .into_iter()
         .map(|(a, k)| HotkeyBinding { action: a.into(), keys: k.into() })
         .collect()
@@ -80,6 +82,7 @@ impl Default for Settings {
             start_with_windows: false,
             start_minimized: false,
             close_to_tray: false,
+            quiet_background: false,
         }
     }
 }

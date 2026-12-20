@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Switcher</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="themes.css">
+<link rel="stylesheet" href="switcher.css">
+</head>
+<body data-theme="obsidian">
+<div class="pill" data-tauri-drag-region>
+  <span class="grip" data-tauri-drag-region aria-hidden="true"><i></i><i></i><i></i></span>
+  <div id="list" class="list" role="toolbar" aria-label="Running Roblox clients"></div>
+  <div class="tools">
+    <button id="openApp" class="tb" type="button" title="Open app" aria-label="Open app"><svg viewBox="0 0 24 24"><path d="M5 5h6M5 5v6M5 5l6 6M19 13v6h-6M19 19l-6-6"/></svg></button>
+    <button id="closeBar" class="tb" type="button" title="Close bar" aria-label="Close bar"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+</div>
+<script src="switcher.js"></script>
+</body>
+</html>
