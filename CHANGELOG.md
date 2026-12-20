@@ -1,6 +1,10 @@
-# Changelog
+# Update log
 
-## 2.0.0
+What changed in each version of Krab's Account Manager. Newest first.
+
+## 2.0.0 — the big update
+
+### New
 
 - Games tab: watch specific games such as Anime Pixel Legends. It reads the Roblox window text with
   Windows' built-in OCR (screen reading only, no tampering) and detects rare drops from a checklist you pick
@@ -11,10 +15,24 @@
 - Account search, filter and sort, plus drag to reorder
 - Expired-login alerts and a "Log in again" button that keeps your labels
 - Playtime stats (per account and per game) on the History page
-- Fix: closing Roblox with its own X no longer triggers auto-rejoin
-- Fix: mute keeps working during a rejoin
-- Fix: the login window closes when the app goes to the tray
-- Fix: re-adding an account keeps its labels
+
+### Fixes
+- Closing Roblox with its own X no longer triggers auto-rejoin
+- Mute keeps working during a rejoin
+- The login window closes when the app goes to the tray
+- Re-adding an account keeps its labels
+- Auto-rejoin joins the game again instead of the same dead server, and no longer gives up because of your own launches
+- After a crash, auto-rejoin no longer misses Roblox when Windows reuses its process id
+- Private links with "/Games/" in them open the private server, not the public game
+- A failed save now shows an error instead of losing your change on restart
+- A damaged settings or history file is backed up before anything overwrites it
+- Only accounts you can see launch while a search or filter is on
+- Many smaller fixes from three full bug-hunt passes
+
+### Safety
+- The Roblox login window can only open roblox.com pages
+- Each window may only use the app commands it needs
+- Your Discord webhook link stays out of backups and is never shown in full
 
 ## 1.2.0
 

@@ -53,7 +53,7 @@ Not affiliated with or endorsed by Roblox Corporation.
 - Global hotkeys
 - Automatic updates from this repository's releases (signed)
 
-See [CHANGELOG.md](CHANGELOG.md) for the full list.
+See the [update log](CHANGELOG.md) for what changed in every version.
 
 ## Good to know
 
