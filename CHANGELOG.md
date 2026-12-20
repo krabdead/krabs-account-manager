@@ -2,6 +2,17 @@
 
 What changed in each version of Krab's Account Manager. Newest first.
 
+## 2.0.1
+
+### Fixes
+- Drop detection no longer alerts on sentences that just mention a rarity (like "those mythics are awakened").
+  For Anime Pixel Legends a drop counts only when the rarity starts its line, like "MYTHIC - RAID BOSS"
+- Alerts, History and Discord now show the item name, like "Mythic: Arsenal Horror Rifle"
+- New "Limited (exclusive)" tier for Anime Pixel Legends
+- Per-game "ignore lines with" phrases to stop false alerts
+- Drop detection and Test scan now work on the Games page: it has its own Live windows panel, so the
+  Roblox windows keep drawing (before, they were minimized and couldn't be read)
+
 ## 2.0.0 — the big update
 
 ### New

@@ -16,6 +16,7 @@
 <link rel="stylesheet" href="games-feed.css">
 <link rel="stylesheet" href="games-stats.css">
 <link rel="stylesheet" href="discord.css">
+<link rel="stylesheet" href="games-live.css">
 </head>
 <body>
 <div class="bg" aria-hidden="true"></div>
@@ -134,7 +135,7 @@
    </div>
    <div id="pgGames" class="page" hidden>
     <header class="top"><div class="ttl"><p class="eyebrow">Drops</p><h2>Games</h2></div><p id="gMeta" class="meta" aria-live="polite"></p></header>
-    <div class="sets"><div class="scols">
+    <div class="glay"><div class="sets"><div class="scols">
       <!-- each card is filled by the script named in data-by -->
       <div id="gcWatch" class="glass sc" data-by="games.js"></div>
       <div id="gcCheck" class="glass sc" data-by="games.js"></div>
@@ -144,6 +145,11 @@
       <div id="gcShots" class="glass sc" data-by="games-feed.js"></div>
       <div id="gcAcc" class="glass sc" data-by="games.js"></div>
     </div></div>
+    <section id="gLive" class="glass" aria-labelledby="glTtl">
+      <div class="glhead"><h3 id="glTtl">Live windows</h3><p class="glhint">Drop detection needs the Dashboard or Games page open. Windows sit here so they keep drawing.</p></div>
+      <div id="glGrid" class="dgrid"></div>
+      <p id="glEmpty" class="glhint">No Roblox windows open.</p>
+    </section></div>
    </div>
    <div id="pgSet" class="page" hidden>
     <header class="top"><div class="ttl"><p class="eyebrow">Preferences</p><h2>Settings</h2></div></header>
@@ -245,5 +251,6 @@
 <script src="games-feed.js"></script>
 <script src="games-stats.js"></script>
 <script src="discord.js"></script>
+<script src="games-live.js"></script>
 </body>
 </html>

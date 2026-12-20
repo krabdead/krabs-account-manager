@@ -42,6 +42,11 @@ pub struct GameWatch {
     pub name: String,
     pub enabled: bool,
     pub items: Vec<Item>,
+    /// OCR lines containing any of these (case-insensitive) are skipped, e.g. reward-screen text.
+    pub ignore: Vec<String>,
+    /// Only alert when an item starts a line, alone or followed by a dash ("MYTHIC - RAID BOSS"), so sentences that
+    /// merely mention the word don't count. The line above is then taken as the item's name.
+    pub line_start: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -53,6 +58,9 @@ pub struct DropConfig {
     pub discord_webhook: String,
     /// Subset of EVENTS.
     pub discord_events: Vec<String>,
+    /// APL ignore phrases, line-start rule and Limited tier were added once (so undoing them by hand sticks).
+    #[serde(default)] // false for files saved before this field, not DropConfig::default()'s true
+    pub apl_seeded: bool,
 }
 
 /// What the UI sees: the webhook only as set / not set.
@@ -84,7 +92,10 @@ impl Default for DropConfig {
                     item("Shiny", "Legendary", true),
                     item("Legendary", "Legendary", false),
                     item("Epic", "Epic", false),
+                    item("Limited", LIMITED, true),
                 ],
+                ignore: apl_ignore(),
+                line_start: true,
             }],
             tiers: vec![
                 tier("Divine", "#fde047", "fanfare"),
@@ -93,8 +104,10 @@ impl Default for DropConfig {
                 tier("Legendary", "#fbbf24", "chime"),
                 tier("Epic", "#a78bfa", "ping"),
                 tier("Rare", "#60a5fa", "ping"),
+                limited_tier(),
             ],
             discord_webhook: String::new(),
+            apl_seeded: true,
             discord_events: ["drop", "gave_up", "login_expired"].map(String::from).to_vec(),
         }
     }
@@ -143,6 +156,37 @@ fn hex_color(s: &str) -> bool {
 }
 
 /// Trim + cap + dedupe everything; invalid webhook -> "", unknown events dropped.
+/// Raid/reward popups in Anime Pixel Legends that mention rarities without being a drop.
+fn apl_ignore() -> Vec<String> {
+    ["already have", "awakened", "no piece this time"].map(String::from).to_vec()
+}
+
+/// APL's "exclusive" rarity: the drop card says LIMITED.
+const LIMITED: &str = "Limited (exclusive)";
+
+fn limited_tier() -> Tier {
+    Tier { name: LIMITED.into(), color: "#4ade80".into(), sound: "fanfare".into() }
+}
+
+/// Brings configs saved by v2.0.0 up to the APL defaults once: ignore phrases, line-start rule, Limited item + tier.
+fn seed_apl(c: &mut DropConfig) {
+    if c.apl_seeded {
+        return;
+    }
+    c.apl_seeded = true;
+    let Some(w) = c.watches.iter_mut().find(|w| w.place_id == APL_PLACE) else { return };
+    if w.ignore.is_empty() {
+        w.ignore = apl_ignore();
+    }
+    w.line_start = true;
+    if !w.items.iter().any(|i| i.text.eq_ignore_ascii_case("limited")) {
+        w.items.push(Item { text: "Limited".into(), tier: LIMITED.into(), enabled: true });
+    }
+    if !c.tiers.iter().any(|t| t.name.eq_ignore_ascii_case(LIMITED)) {
+        c.tiers.push(limited_tier());
+    }
+}
+
 pub fn clean(c: &mut DropConfig) {
     for t in &mut c.tiers {
         trim_to(&mut t.name, 20);
@@ -170,6 +214,9 @@ pub fn clean(c: &mut DropConfig) {
         }
         w.items.retain(|i| !i.text.is_empty());
         uniq(&mut w.items, 50, |i| i.text.clone());
+        w.ignore.iter_mut().for_each(|p| trim_to(p, 60));
+        w.ignore.retain(|p| !p.is_empty());
+        uniq(&mut w.ignore, 30, |p| p.clone());
     }
 
     c.discord_events.retain(|e| EVENTS.contains(&e.as_str()));
@@ -189,6 +236,7 @@ pub fn load(path: &Path) -> DropConfig {
         }),
         Err(_) => DropConfig::default(),
     };
+    seed_apl(&mut c);
     clean(&mut c);
     c
 }
@@ -262,7 +310,7 @@ pub fn get_drop_config() -> PublicConfig {
 pub fn save_drop_config(config: PublicConfig) -> Result<PublicConfig, String> {
     let _g = EDIT.lock().unwrap_or_else(|e| e.into_inner());
     let cur = current();
-    let cfg = DropConfig { watches: config.watches, tiers: config.tiers, discord_events: config.discord_events, discord_webhook: cur.discord_webhook };
+    let cfg = DropConfig { watches: config.watches, tiers: config.tiers, discord_events: config.discord_events, discord_webhook: cur.discord_webhook, apl_seeded: cur.apl_seeded };
     store(cfg).map(|c| public(&c))
 }
 
@@ -345,6 +393,8 @@ mod tests {
                 name: format!("  {}  ", "n".repeat(100)),
                 enabled: true,
                 items: vec![item(" Foo ", "BIG"), item("foo", "Bad"), item("", "Bad"), item("x", "nope"), item(&"y".repeat(60), "")],
+                ignore: vec![],
+                line_start: false,
             },
             GameWatch { place_id: 5, ..Default::default() },
         ];
@@ -392,6 +442,68 @@ mod tests {
     }
 
     #[test]
+    fn apl_seeded_once_and_capped() {
+        let d = tmp_dir();
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("d.json");
+        // a v2.0.0 file: APL watch, no ignore list, no seeded flag
+        std::fs::write(&p, format!(r#"{{"watches":[{{"place_id":{APL_PLACE},"name":"APL","enabled":true,"items":[]}},{{"place_id":9}}]}}"#)).unwrap();
+        let c = load(&p);
+        assert_eq!(c.watches[0].ignore, ["already have", "awakened", "no piece this time"]);
+        assert!(c.watches[1].ignore.is_empty() && c.apl_seeded);
+        assert!(c.watches[0].line_start && !c.watches[1].line_start);
+        assert!(c.watches[0].items.iter().any(|i| i.text == "Limited" && i.tier == LIMITED)); // tier added too, so clean kept it
+        assert!(load(&p).tiers.iter().filter(|t| t.name == LIMITED).count() == 1);
+        // cleared by hand and saved: stays empty
+        let mut c2 = c.clone();
+        c2.watches[0].ignore.clear();
+        save(&c2, &p).unwrap();
+        assert!(load(&p).watches[0].ignore.is_empty());
+        let mut c3 = c;
+        c3.watches[1].ignore = (0..40).map(|i| format!(" p{i} {}", "x".repeat(80))).chain([" P0 ".to_string(), "".into()]).collect();
+        clean(&mut c3);
+        assert_eq!(c3.watches[1].ignore.len(), 30);
+        assert_eq!(c3.watches[1].ignore[0].chars().count(), 60);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn v200_file_migrates_without_losing_anything() {
+        let d = tmp_dir();
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("d.json");
+        // v2.0.0 shape: no line_start / ignore / apl_seeded, no Limited tier
+        std::fs::write(&p, format!(r##"{{"watches":[{{"place_id":{APL_PLACE},"name":"APL","enabled":false,"items":[{{"text":"Mythic","tier":"Mythic","enabled":true}}]}},{{"place_id":42,"name":"Other","enabled":true,"items":[{{"text":"Rare","tier":"","enabled":true}}]}}],"tiers":[{{"name":"Mythic","color":"#f43f5e","sound":"bell"}}],"discord_webhook":"{HOOK}","discord_events":["drop"]}}"##)).unwrap();
+        let c = load(&p);
+        assert_eq!(c.discord_webhook, HOOK);
+        assert_eq!(c.discord_events, ["drop"]);
+        assert_eq!(c.watches.len(), 2);
+        let (a, o) = (&c.watches[0], &c.watches[1]);
+        assert!(!a.enabled && a.line_start && !a.ignore.is_empty());
+        assert_eq!(a.items.iter().filter(|i| i.text == "Limited" && i.tier == LIMITED).count(), 1);
+        assert_eq!(c.tiers.iter().filter(|t| t.name == LIMITED).count(), 1);
+        assert!(!o.line_start && o.ignore.is_empty() && o.items.len() == 1);
+        // save + load again, and a second load of the unsaved file: still one Limited item and tier
+        save(&c, &p).unwrap();
+        let c2 = load(&p);
+        assert_eq!(c2, c);
+        assert_eq!(c2.watches[0].items.iter().filter(|i| i.text == "Limited").count(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn limited_tier_survives_full_tier_list_of_old_file() {
+        let mut c = DropConfig { apl_seeded: false, ..Default::default() };
+        c.tiers.retain(|t| t.name != LIMITED);
+        c.watches[0].items.retain(|i| i.text != "Limited");
+        seed_apl(&mut c);
+        seed_apl(&mut c);
+        clean(&mut c);
+        assert_eq!(c.tiers.iter().filter(|t| t.name == LIMITED).count(), 1);
+        assert_eq!(c.watches[0].items.iter().filter(|i| i.text == "Limited" && i.tier == LIMITED).count(), 1);
+    }
+
+    #[test]
     fn save_load_roundtrip_keeps_webhook() {
         let p = tmp_dir().join("sub").join("drops.json");
         let c = DropConfig { discord_webhook: HOOK.into(), ..Default::default() };
@@ -400,7 +512,7 @@ mod tests {
         // save_drop_config rebuilds from the UI copy plus the stored webhook
         let ui = public(&c);
         assert!(ui.discord_set);
-        let mut back = DropConfig { watches: ui.watches, tiers: ui.tiers, discord_events: ui.discord_events, discord_webhook: c.discord_webhook.clone() };
+        let mut back = DropConfig { watches: ui.watches, tiers: ui.tiers, discord_events: ui.discord_events, discord_webhook: c.discord_webhook.clone(), apl_seeded: true };
         clean(&mut back);
         assert_eq!(back, c);
     }

@@ -108,7 +108,7 @@
     const r = el('div', 'hrow gfRow'), tier = el('span', 'hk', h.tier || 'Drop'), c = D.color(h.tier);
     tier.style.color = c; tier.style.borderColor = c; tier.style.background = `color-mix(in srgb, ${c} 16%, transparent)`;
     const who = el('div', 'who');
-    who.append(el('b', null, `${h.name} · ${D.gameName(h.place_id)}`), el('span', null, h.text ? `${h.item} — ${h.text}` : h.item));
+    who.append(el('b', null, `${h.name} · ${D.gameName(h.place_id)}`), el('span', null, h.title ? `${h.item}: ${h.title}` : h.text ? `${h.item} — ${h.text}` : h.item));
     r.append(tier, who, el('time', null, fmtWhen(h.ts)));
     if (h.shot) {
       const b = el('button', 'btn gfThumb', '▣');
@@ -195,7 +195,7 @@
     const h = ev.payload;
     if (!h) return;
     D.play(D.tier(h.tier)?.sound || 'chime');
-    toast(`${h.item}! ${h.name} in ${D.gameName(h.place_id)}`, 'ok', { label: 'View', fn: () => showPage('games') });
+    toast(`${h.item}${h.title ? ': ' + h.title : '!'} — ${h.name} in ${D.gameName(h.place_id)}`, 'ok', { label: 'View', fn: () => showPage('games') });
     const t = $('toasts').lastElementChild;
     if (t) { t.style.setProperty('--tier', D.color(h.tier)); t.classList.add('tiered'); }
     if (all || D.sel == null || D.sel === h.place_id) { rows.unshift(h); rows = rows.slice(0, 50); paintFeed(); }

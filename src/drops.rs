@@ -27,6 +27,9 @@ pub struct DropHit {
     pub tier: String,
     /// OCR line it was found in (at most 200 chars)
     pub text: String,
+    /// item name from the line above, e.g. "Arsenal Horror Rifle" ("" if unknown)
+    #[serde(default)]
+    pub title: String,
     /// screenshot file name in shots::dir(), if saved
     pub shot: Option<String>,
 }
@@ -133,23 +136,105 @@ impl Feed {
 
 const MAX_LINES: usize = 5; // lines reported per keyword per scan
 
-/// True if `k` is in `l` (both lowercase). Keywords of 5+ chars also match with one wrong character, for OCR
-/// misreads like "Mythlc". shortcut: substitutions only, no dropped or extra letters.
-fn has(l: &[char], k: &[char]) -> bool {
-    k.len() <= l.len()
-        && l.windows(k.len()).any(|w| {
-            let d = w.iter().zip(k).filter(|(a, b)| a != b).count();
-            d == 0 || (d == 1 && k.len() >= 5)
-        })
+/// Lowercase words (letter/digit runs) of a line or keyword, with the byte offsets where each starts and ends.
+fn words_at(s: &str) -> Vec<(Vec<char>, usize, usize)> {
+    let mut out = Vec::new();
+    let mut cur: Vec<char> = Vec::new();
+    let mut from = 0;
+    for (i, c) in s.char_indices() {
+        if c.is_alphanumeric() {
+            if cur.is_empty() {
+                from = i;
+            }
+            cur.extend(c.to_lowercase());
+        } else if !cur.is_empty() {
+            out.push((std::mem::take(&mut cur), from, i));
+        }
+    }
+    if !cur.is_empty() {
+        out.push((cur, from, s.len()));
+    }
+    out
 }
 
-/// (keyword, line) for each OCR line containing a keyword (case-insensitive, up to 5 lines per keyword).
-pub fn find(lines: &[String], keywords: &[String]) -> Vec<(String, String)> {
-    let low: Vec<(Vec<char>, &String)> = lines.iter().map(|l| (l.to_lowercase().chars().collect(), l)).collect();
+fn words(s: &str) -> Vec<Vec<char>> {
+    words_at(s).into_iter().map(|w| w.0).collect()
+}
+
+/// Same word, or one wrong letter in a word of 5+ letters (OCR misreads like "Mythlc").
+/// shortcut: substitutions only, no dropped or extra letters.
+fn word_eq(a: &[char], b: &[char]) -> bool {
+    a.len() == b.len() && {
+        let d = a.iter().zip(b).filter(|(x, y)| x != y).count();
+        d == 0 || (d == 1 && b.len() >= 5)
+    }
+}
+
+/// True if the keyword's words appear in the line as whole, consecutive words ("Mythic" is not in "MYTHICS").
+fn has(line: &[Vec<char>], k: &[Vec<char>]) -> bool {
+    !k.is_empty() && k.len() <= line.len() && line.windows(k.len()).any(|w| w.iter().zip(k).all(|(a, b)| word_eq(a, b)))
+}
+
+/// Byte offset where the keyword (whole words) begins if it starts the line and then ends or goes on with a dash
+/// ("MYTHIC - RAID BOSS", "Mythic"), or, when OCR merged the name line in front ("RIFLE MYTHIC - RAID BOSS"),
+/// if a dash follows it mid-line. Not "NO PIECE THIS TIME (LIMITED 0.6%...)" or "SECRET BOSS NEARBY".
+fn starts(line: &str, k: &[Vec<char>]) -> Option<usize> {
+    let w = words_at(line);
+    if k.is_empty() || k.len() > w.len() {
+        return None;
+    }
+    // w[0] is the line's first letter run, so only symbols (OCR noise like "• ") can come before it
+    (0..=w.len() - k.len()).find_map(|s| {
+        if !k.iter().enumerate().all(|(j, kw)| word_eq(&w[s + j].0, kw)) {
+            return None;
+        }
+        let rest = line[w[s + k.len() - 1].2..].trim_start();
+        let dash = rest.starts_with(['-', '–', '—', '‒', '―', '−', '_', '~', ':', '|']);
+        let ok = if s == 0 { rest.is_empty() || dash } else { dash && !line[..w[s].1].trim_end().ends_with(['(', '[']) };
+        ok.then_some(w[s].1)
+    })
+}
+
+/// "ARSENAL HORROR RIFLE" -> "Arsenal Horror Rifle"; None for lines that don't look like a name.
+fn title(line: &str) -> Option<String> {
+    let t = line.trim();
+    if t.is_empty() || t.chars().count() > 40 || !t.chars().any(char::is_alphabetic) {
+        return None;
+    }
+    let cap = |w: &str| -> String {
+        let mut c = w.chars();
+        c.next().map(|f| f.to_uppercase().chain(c.flat_map(char::to_lowercase)).collect()).unwrap_or_default()
+    };
+    Some(t.split_whitespace().map(cap).collect::<Vec<_>>().join(" "))
+}
+
+/// (keyword, line, item name) for each OCR line with a keyword as whole words (case-insensitive, up to 5 lines per
+/// keyword). Lines containing any `ignore` phrase (case and spacing ignored) are skipped. With `line_start` the
+/// keyword must start the line (see `starts`) and the item's name is the text before it on a merged line, else the
+/// nearest non-blank line above ("" if none).
+pub fn find(lines: &[String], keywords: &[String], ignore: &[String], line_start: bool) -> Vec<(String, String, String)> {
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let ign: Vec<String> = ignore.iter().map(|p| squash(p)).filter(|p| !p.is_empty()).collect();
+    let skip = |l: &String| {
+        let l = squash(l);
+        ign.iter().any(|p| l.contains(p.as_str()))
+    };
     let mut out = Vec::new();
-    for k in keywords.iter().filter(|k| !k.trim().is_empty()) {
-        let kl: Vec<char> = k.to_lowercase().chars().collect();
-        out.extend(low.iter().filter(|(l, _)| has(l, &kl)).take(MAX_LINES).map(|(_, o)| (k.clone(), o.chars().take(200).collect())));
+    for k in keywords {
+        let kw = words(k);
+        let hits = lines.iter().enumerate().filter(|(_, l)| !skip(l)).filter_map(|(i, l)| {
+            if !line_start {
+                return has(&words(l), &kw).then(|| (i, None));
+            }
+            starts(l, &kw).map(|at| (i, Some(at)))
+        });
+        out.extend(hits.take(MAX_LINES).map(|(i, at)| {
+            let name = match at {
+                Some(at) => title(&lines[i][..at]).or_else(|| lines[..i].iter().rev().find(|l| !l.trim().is_empty()).and_then(|l| title(l))).unwrap_or_default(),
+                None => String::new(),
+            };
+            (k.clone(), lines[i].chars().take(200).collect(), name)
+        }));
     }
     out
 }
@@ -276,12 +361,12 @@ fn tick(app: &AppHandle, ocr: &mut Option<capture::Ocr>, prints: &mut HashMap<is
         prints.insert(hwnd, fp);
         // (item, line, tier); keywords differing only in case share one hit and keep the first non-empty tier
         let now = Instant::now();
-        let hits: Vec<(String, String, String)> = find(&lines, &keys)
+        let hits: Vec<(String, String, String, String)> = find(&lines, &keys, &watch.ignore, watch.line_start)
             .into_iter()
-            .filter(|(item, text)| feed.fresh(uid, item, text, now))
-            .map(|(item, text)| {
+            .filter(|(item, text, title)| feed.fresh(uid, item, &format!("{title} {text}"), now)) // two cards with the same rarity line are two drops
+            .map(|(item, text, title)| {
                 let tier = items.iter().filter(|i| i.text.to_lowercase() == item.to_lowercase()).map(|i| i.tier.clone()).find(|t| !t.is_empty()).unwrap_or_default();
-                (item, text, tier)
+                (item, text, title, tier)
             })
             .collect();
         if hits.is_empty() {
@@ -292,14 +377,16 @@ fn tick(app: &AppHandle, ocr: &mut Option<capture::Ocr>, prints: &mut HashMap<is
         let _ = std::thread::Builder::new().name("drop-save".into()).spawn(move || {
             let state = app2.state::<AppState>();
             let png = capture::encode_png(&frame).ok();
-            for (item, text, tier) in hits {
+            for (item, text, title, tier) in hits {
                 let ts = now_secs();
                 let shot = png.as_ref().and_then(|p| shots::save(p, ts, uid).ok());
-                let hit = DropHit { ts, user_id: uid, name: name.clone(), place_id, item: item.clone(), tier, text: text.clone(), shot };
+                // "Mythic: Arsenal Horror Rifle" when the card's name line was read, else the matched line
+                let detail = if title.is_empty() { format!("{item}: {text}") } else { format!("{item}: {title}") };
+                let hit = DropHit { ts, user_id: uid, name: name.clone(), place_id, item, tier, text, title, shot };
                 add(hit.clone());
                 let _ = app2.emit("drop", &hit);
-                log_event(&state, Some(uid), &name, "drop", format!("{item}: {text}"));
-                discord::notify(&app2, "drop", &name, &format!("{item}: {text}"), png.clone());
+                log_event(&state, Some(uid), &name, "drop", detail.clone());
+                discord::notify(&app2, "drop", &name, &detail, png.clone());
             }
         });
     }
@@ -371,24 +458,139 @@ mod tests {
     #[test]
     fn find_is_case_insensitive_and_per_keyword() {
         let lines = s(&["You got a MYTHIC Goku!", "Secret boss nearby", "mythic again"]);
-        let hits = find(&lines, &s(&["Mythic", "secret", "Divine", " "]));
+        let hits = find(&lines, &s(&["Mythic", "secret", "Divine", " "]), &[], false);
         assert_eq!(
             hits,
             vec![
-                ("Mythic".into(), "You got a MYTHIC Goku!".into()),
-                ("Mythic".into(), "mythic again".into()),
-                ("secret".into(), "Secret boss nearby".into())
+                ("Mythic".into(), "You got a MYTHIC Goku!".into(), String::new()),
+                ("Mythic".into(), "mythic again".into(), String::new()),
+                ("secret".into(), "Secret boss nearby".into(), String::new())
             ]
         );
-        assert!(find(&[], &s(&["Mythic"])).is_empty());
+        assert!(find(&[], &s(&["Mythic"]), &[], false).is_empty());
     }
 
     #[test]
     fn find_tolerates_one_misread_in_long_keywords() {
-        assert_eq!(find(&s(&["You got a Mythlc Goku"]), &s(&["Mythic"])).len(), 1);
-        assert_eq!(find(&s(&["Mythlc Goku"]), &s(&["Myth"])).len(), 1); // exact substring still matches
-        assert!(find(&s(&["Rore drop"]), &s(&["Rare"])).is_empty()); // short keywords stay exact
-        assert!(find(&s(&["Mylhlc"]), &s(&["Mythic"])).is_empty()); // two wrong chars
+        assert_eq!(find(&s(&["You got a Mythlc Goku"]), &s(&["Mythic"]), &[], false).len(), 1);
+        assert!(find(&s(&["Mythlc Goku"]), &s(&["Myth"]), &[], false).is_empty()); // whole words only now
+        assert!(find(&s(&["Rore drop"]), &s(&["Rare"]), &[], false).is_empty()); // short keywords stay exact
+        assert!(find(&s(&["Mylhlc"]), &s(&["Mythic"]), &[], false).is_empty()); // two wrong chars
+    }
+
+    // the false alert from the v2.0.0 bug report (raid-cleared popup in Anime Pixel Legends)
+    const RAID: [&str; 2] = ["YOU ALREADY HAVE HIS MEDALS (OR THOSE MYTHICS ARE AWAKENED)", "NO PIECE THIS TIME (LIMITED 0.6% ON ABYSS)"];
+
+    #[test]
+    fn raid_popup_is_not_a_mythic_drop() {
+        let kw = s(&["Mythic", "Secret", "Divine", "Shiny"]);
+        assert!(find(&s(&RAID), &kw, &[], false).is_empty()); // whole words alone already stop it
+        let ign = crate::dropcfg::DropConfig::default().watches[0].ignore.clone();
+        assert!(find(&s(&RAID), &kw, &ign, false).is_empty());
+        let mut lines = s(&RAID);
+        lines.push("YOU GOT A MYTHIC PIECE!".into());
+        assert_eq!(find(&lines, &kw, &ign, false), vec![("Mythic".into(), "YOU GOT A MYTHIC PIECE!".into(), String::new())]);
+    }
+
+    // real APL drop cards (user screenshots): name line, then "<RARITY> - <SOURCE>"
+    #[test]
+    fn apl_drop_cards_alert_at_line_start() {
+        let cfg = crate::dropcfg::DropConfig::default();
+        let w = &cfg.watches[0];
+        let kw: Vec<String> = w.items.iter().filter(|i| i.enabled).map(|i| i.text.clone()).collect();
+        let card = |name: &str, rarity: &str| s(&[name, rarity, "LV 6 · 10 (+10% STATS PER LV)", "TIER A (54% ROLL)"]);
+        for (name, line, item, title) in [
+            ("ARSENAL HORROR RIFLE", "MYTHIC - RAID BOSS", "Mythic", "Arsenal Horror Rifle"),
+            ("ARSENAL HORROR RIFLE", "MYTHlC - RAID BOSS", "Mythic", "Arsenal Horror Rifle"),
+            ("ARSENAL HORROR RIFLE", "MYTHIC- RAID BOSS", "Mythic", "Arsenal Horror Rifle"),
+            ("FUSED DEVIL SCYTHE", "SECRET - TWIN DEVILS", "Secret", "Fused Devil Scythe"),
+            ("TWIN DEVIL CLAWS", "LIMITED - TWIN DEVILS", "Limited", "Twin Devil Claws"),
+        ] {
+            assert_eq!(find(&card(name, line), &kw, &w.ignore, true), vec![(item.into(), line.into(), title.into())], "{line}");
+        }
+        let lim = w.items.iter().find(|i| i.text == "Limited").unwrap();
+        assert!(lim.enabled && cfg.tiers.iter().any(|t| t.name == lim.tier && t.name.contains("exclusive")));
+        // raid-cleared popup: none alert, even without the ignore list
+        let popup = s(&["TWIN DEVILS - ABYSS", RAID[0], RAID[1], "SECRET BOSS NEARBY", "YOU GOT A MYTHIC PIECE!"]);
+        assert!(find(&popup, &kw, &w.ignore, true).is_empty());
+        assert!(find(&popup[..3], &kw, &[], true).is_empty());
+        assert_eq!(find(&s(&["Mythic"]), &kw, &[], true), vec![("Mythic".into(), "Mythic".into(), String::new())]); // alone, no line above
+    }
+
+    #[test]
+    fn whole_words_multi_word_and_ignore() {
+        let l = s(&["Mythics are awakened", "You got a Beast Egg!", "beast eggs sold out", "Mythic Beast Egg"]);
+        assert!(find(&l[..1], &s(&["Mythic", "awake"]), &[], false).is_empty());
+        let hits = find(&l, &s(&["Beast Egg"]), &[], false);
+        assert_eq!(hits.iter().map(|h| h.1.as_str()).collect::<Vec<_>>(), ["You got a Beast Egg!", "Mythic Beast Egg"]);
+        assert_eq!(find(&s(&["Beast Eqg dropped"]), &s(&["Beast Egg"]), &[], false).len(), 0); // misread only in 5+ letter words
+        assert_eq!(find(&s(&["Mythlc Beast Egg"]), &s(&["Mythic Beast Egg"]), &[], false).len(), 1);
+        assert!(find(&s(&["Mythic Beast Egg"]), &s(&["Mythic"]), &s(&["  BEAST egg "]), false).is_empty()); // ignore is case-insensitive
+    }
+
+    fn ls(lines: &[&str], kw: &[&str], ign: &[&str]) -> Vec<(String, String, String)> {
+        find(&s(lines), &s(kw), &s(ign), true)
+    }
+
+    #[test]
+    fn line_start_must_alert_and_must_not() {
+        let kw = ["Mythic", "Secret", "Limited"];
+        for l in ["MYTHIC - RAID BOSS", "SECRET - TWIN DEVILS", "LIMITED - TWIN DEVILS"] {
+            assert_eq!(ls(&["X ITEM", l], &kw, &[]).len(), 1, "{l}");
+        }
+        for l in ["THOSE MYTHICS ARE AWAKENED", "(LIMITED 0.6% ON ABYSS)", "TWIN DEVILS - ABYSS", "SECRET BOSS NEARBY", "YOU GOT A MYTHIC PIECE!"] {
+            assert!(ls(&["X ITEM", l], &kw, &[]).is_empty(), "{l}");
+        }
+    }
+
+    #[test]
+    fn line_start_edge_cases() {
+        let kw = ["Mythic"];
+        // dash variants, no dash, extra spaces, lowercase, leading junk
+        for l in ["MYTHIC-RAID", "MYTHIC – RAID", "MYTHIC — RAID", "MYTHIC ‒ RAID", "MYTHIC − RAID", "MYTHIC : RAID", "MYTHIC: RAID", "MYTHIC   -   RAID", "mythic - raid boss", "  • MYTHIC - RAID", "\"MYTHIC - RAID", "MYTHIC", "Mythic  ", "É MYTHIC - X"] { // last one: text before = merged name line
+            assert_eq!(ls(&["NAME", l], &kw, &[]).len(), 1, "{l}");
+        }
+        assert!(ls(&["MYTHIC RAID BOSS"], &kw, &[]).is_empty()); // no dash, more words
+        assert!(ls(&["MYTHICS - RAID"], &kw, &[]).is_empty()); // plural
+        // merged lines: name comes from the text before the rarity
+        assert_eq!(ls(&["x", "RAID BOSS MYTHIC - RAID BOSS"], &kw, &[])[0].2, "Raid Boss");
+        assert_eq!(ls(&["ARSENAL HORROR RIFLE MYTHIC - RAID BOSS"], &kw, &[])[0].2, "Arsenal Horror Rifle");
+        assert!(ls(&["NO PIECE (MYTHIC - 0.6%)"], &kw, &[]).is_empty()); // inside a bracket
+        // name line: blank skipped, missing / first line gives "", non-name line above gives ""
+        assert_eq!(ls(&["GOLD SWORD", "  ", "MYTHIC - X"], &kw, &[])[0].2, "Gold Sword");
+        assert_eq!(ls(&["MYTHIC - X"], &kw, &[])[0].2, "");
+        assert_eq!(ls(&["12 %", "MYTHIC - X"], &kw, &[])[0].2, "");
+        assert_eq!(ls(&["ÄÖÜ ÉÈ ß SWORD", "MYTHIC - X", "ÄÖÜ"], &kw, &[])[0].2, "Äöü Éè SS Sword"); // no byte-slicing panic
+        assert_eq!(ls(&["ÄÖÜ MYTHIC - X"], &kw, &[])[0].2, "Äöü");
+        assert_eq!(ls(&["İSTANBUL MYTHIC - X", "MYTHİC - X"], &kw, &[]).len(), 1); // char-boundary safe
+    }
+
+    #[test]
+    fn ignore_phrases_apply_to_the_matching_line() {
+        let kw = ["Mythic"];
+        assert!(ls(&["N", "MYTHIC - ALREADY   HAVE"], &kw, &["already have"]).is_empty()); // spacing
+        assert!(ls(&["N", "MYTHIC - Already Have"], &kw, &[" ALREADY HAVE "]).is_empty()); // case, trimmed
+        assert!(ls(&["N", "MYTHIC - XALREADY HAVEX"], &kw, &["already have"]).is_empty()); // substring, not whole word
+        assert_eq!(ls(&["ALREADY HAVE", "MYTHIC - X"], &kw, &["already have"]).len(), 1); // the name line is not checked
+        assert_eq!(ls(&["N", "MYTHIC - X"], &kw, &["", "  "]).len(), 1); // blank phrases ignored
+        assert!(find(&s(&["Mythic Egg ÄÖ"]), &s(&["Mythic"]), &s(&["ÄÖ"]), false).is_empty());
+    }
+
+    #[test]
+    fn whole_words_without_line_start() {
+        let k = s(&["Limited"]);
+        assert_eq!(find(&s(&["(LIMITED 0.6% ON ABYSS)", "LIMITEDS", "unlimited", "xx LIMITED - y"]), &k, &[], false).len(), 2);
+        assert!(find(&s(&["MYTHICS ARE AWAKENED"]), &s(&["Mythic"]), &[], false).is_empty());
+        assert!(find(&s(&["ÄÖÜ"]), &s(&["Ä"]), &[], false).is_empty());
+    }
+
+    #[test]
+    fn dedupe_key_uses_item_name() {
+        let (mut f, t) = (Feed::new(), Instant::now());
+        let key = |title: &str, line: &str| format!("{title} {line}");
+        assert!(f.fresh(1, "Mythic", &key("Gold Sword", "MYTHIC - RAID BOSS"), t));
+        assert!(f.fresh(1, "Mythic", &key("Iron Axe", "MYTHIC - RAID BOSS"), t)); // other card, same rarity line
+        assert!(!f.fresh(1, "Mythic", &key("Gold Sword", "MYTHIC - RAID BOSS"), t));
     }
 
     #[test]
@@ -409,7 +611,7 @@ mod tests {
     }
 
     fn hit(ts: u64, place_id: u64) -> DropHit {
-        DropHit { ts, user_id: 1, name: "a".into(), place_id, item: "k".into(), tier: String::new(), text: String::new(), shot: None }
+        DropHit { ts, user_id: 1, name: "a".into(), place_id, item: "k".into(), tier: String::new(), text: String::new(), title: String::new(), shot: None }
     }
 
     #[test]

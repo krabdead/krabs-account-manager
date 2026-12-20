@@ -91,7 +91,7 @@ mod tests {
     use super::*;
 
     fn hit(ts: u64, uid: u64, name: &str, place: u64, item: &str, tier: &str) -> DropHit {
-        DropHit { ts, user_id: uid, name: name.into(), place_id: place, item: item.into(), tier: tier.into(), text: String::new(), shot: None }
+        DropHit { ts, user_id: uid, name: name.into(), place_id: place, item: item.into(), tier: tier.into(), text: String::new(), title: String::new(), shot: None }
     }
 
     #[test]

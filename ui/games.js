@@ -145,7 +145,7 @@
     if (!g) { try { g = (await invoke('game_info', { places: [id] }))[0]; } catch {} }
     if (g) info.set(id, g);
     const name = (g && g.name) || 'Place ' + id;
-    const ok = await D.save((c) => { c.watches.push({ place_id: Number(id), name, enabled: true, items: c.tiers.map((t) => ({ text: t.name, tier: t.name, enabled: true })) }); });
+    const ok = await D.save((c) => { c.watches.push({ place_id: Number(id), name, enabled: true, items: c.tiers.map((t) => ({ text: t.name.replace(/\s*\(.*\)\s*$/, '') || t.name, tier: t.name, enabled: true })) }); }); // tier "Limited (exclusive)" is looked for as "Limited"
     if (ok) { wIn.value = ''; D.sel = Number(id); renderAll(); fire('sel'); toast('Watching ' + name + '.', 'ok'); }
   };
 
@@ -159,7 +159,21 @@
   cIn.placeholder = 'Text to look for (e.g. Mythic)';
   cBtn.type = 'submit';
   cForm.append(cIn, cTier, cBtn);
-  C.c.append(cName, cList, cEmpty, cForm);
+  // ignore phrases: OCR lines with any of these never alert (reward popups that mention a rarity)
+  const iHead = el('p', 'muted gihead', 'Ignore lines with'), iList = el('div', 'gwk'), iForm = el('form', 'gwadd'), iIn = field(el('input'), 'New ignore phrase'), iBtn = mkBtn('Add');
+  iList.setAttribute('role', 'group');
+  iList.setAttribute('aria-label', 'Ignore lines with');
+  iForm.autocomplete = 'off';
+  iIn.type = 'text';
+  iIn.maxLength = 60; // backend limit
+  iIn.placeholder = 'Phrase (e.g. already have)';
+  iBtn.type = 'submit';
+  iForm.append(iIn, iBtn);
+  const lsw = el('label', 'sw'), lcb = el('input');
+  lcb.type = 'checkbox';
+  lsw.append(lcb, el('i', 'knob'), el('span', '', 'Only when an item starts a line (drop cards like "MYTHIC - RAID BOSS")'));
+  lcb.onchange = async () => { const on = lcb.checked; if (!(await D.save((c) => { c.watches.find((x) => x.place_id === D.sel).line_start = on; }))) lcb.checked = !on; };
+  C.c.append(cName, cList, cEmpty, cForm, lsw, iHead, iList, iForm);
 
   function fillTiers(s, v) {
     const none = el('option', '', 'No tier');
@@ -170,11 +184,37 @@
   const dot = (tier) => { const d = el('i', 'gdot'); d.style.background = D.color(tier); d.setAttribute('aria-hidden', 'true'); return d; };
   const items = (c) => c.watches.find((x) => x.place_id === D.sel).items;
 
+  const ignores = (c) => c.watches.find((x) => x.place_id === D.sel).ignore;
+  function renderIgnore(w) {
+    iHead.hidden = iForm.hidden = !w;
+    keep(iList, w ? (w.ignore || []).map((p) => {
+      const c = el('button', 'chip kw', p);
+      c.type = 'button';
+      c.title = 'Remove phrase';
+      c.dataset.k = 'ign'; // after a removal focus lands on the first chip
+      c.setAttribute('aria-label', 'Remove ignore phrase ' + p);
+      c.onclick = () => D.save((cfg) => { const l = ignores(cfg); l.splice(l.indexOf(p), 1); });
+      return c;
+    }) : []);
+  }
+  iForm.onsubmit = async (e) => {
+    e.preventDefault();
+    const p = iIn.value.trim();
+    if (!p) return iIn.focus();
+    const w = sel();
+    if (!w) return;
+    if ((w.ignore || []).some((x) => x.toLowerCase() === p.toLowerCase())) return toast('That phrase is already there.', 'error');
+    if (await D.save((c) => { const x = c.watches.find((y) => y.place_id === D.sel); x.ignore = [...(x.ignore || []), p]; })) { iIn.value = ''; iIn.focus(); }
+  };
+
   function renderCheck() {
     const w = sel();
     cName.textContent = w ? 'Game: ' + w.name : 'Add a game first.';
     cEmpty.hidden = !w || w.items.length > 0;
     cForm.hidden = !w;
+    renderIgnore(w);
+    lsw.hidden = !w;
+    lcb.checked = !!(w && w.line_start);
     if (!w) return keep(cList, []);
     fillTiers(cTier, cTier.value);
     keep(cList, w.items.map((it, i) => {
@@ -279,6 +319,7 @@
         scanning.add(c.user_id);
         b.setAttribute('aria-busy', 'true'); // not disabled: that would drop keyboard focus
         b.firstChild.textContent = 'Scanning\u2026';
+        if (window.GamesLive) await GamesLive.ready(c.user_id); // minimized windows can't be captured: dock it first
         try { scanOut.set(c.user_id, { ok: true, t: (await invoke('test_drop_scan', { userId: c.user_id })) || '(no text found)' }); }
         catch (e) { scanOut.set(c.user_id, { ok: false, t: String(e) }); }
         scanning.delete(c.user_id);

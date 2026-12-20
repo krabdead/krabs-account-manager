@@ -19,3 +19,7 @@
 .gst.ok{color:var(--ok)}.gst.warn{color:var(--warn)}.gst.dim{color:var(--dim)}
 .gocr{max-height:160px;overflow:auto;margin:0;padding:8px 10px;border-radius:10px;background:rgba(6,4,11,.72);border:1px solid var(--line2);font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;user-select:text}
 .gocr.bad{color:var(--warn)}
+.gihead{margin-top:4px}
+.gwk{display:flex;flex-wrap:wrap;gap:6px}
+.chip.kw::after{content:"\00d7";margin-left:6px;opacity:.6}
+.chip.kw:hover::after,.chip.kw:focus-visible::after{opacity:1}
