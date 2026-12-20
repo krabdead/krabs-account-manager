@@ -1,1 +1,6 @@
-/* stub */
+.dc .dcs{margin:10px 0 8px;font-size:13px;font-weight:600}
+.dc .dcs.ok{color:var(--ok)}
+.dc .dcr{display:flex;gap:8px;margin-bottom:8px}
+.dc .dcr input{flex:1;min-width:0}
+.dc .dcr .btn[hidden]{display:none}
+.dc .sw{margin:8px 0}

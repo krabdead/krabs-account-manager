@@ -4,18 +4,18 @@
 //! CONTRACT (UI + dropstats rely on these): `DropHit` fields, `all()`, event "drop" (payload DropHit),
 //! history kind "drop", commands drop_feed {limit, placeId?}, test_drop_scan {userId}, drop_clients.
 
-use crate::{capture, log_event, roblox::LaunchTarget, AppState};
-use serde::Serialize;
-use std::collections::VecDeque;
-use std::path::PathBuf;
+use crate::{capture, discord, dropcfg, log_event, roblox::LaunchTarget, shots, AppState};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 const DEDUPE: Duration = Duration::from_secs(60);
-const KEEP: usize = 100;
+const CAP: usize = 5000;
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct DropHit {
     pub ts: u64,
     pub user_id: u64,
@@ -36,20 +36,50 @@ pub fn log_file() -> PathBuf {
     base.join("RobloxAccountManager").join("drops_log.json")
 }
 
-/// Every drop ever logged (newest first, capped at 5000), for stats and the gallery.
-pub fn all() -> Vec<DropHit> {
-    todo!("scan agent: persisted log, loaded once from log_file()")
+/// Missing or corrupt file = empty log.
+fn load(path: &Path) -> Vec<DropHit> {
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-/// Recent drops (newest first) + the (account, keyword) pairs seen lately, for the 60 s dedupe.
+/// Temp file + rename, so a crash never leaves a half-written log.
+fn save(path: &Path, log: &[DropHit]) -> Result<(), String> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(log).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// Newest first, capped.
+fn push_capped(log: &mut Vec<DropHit>, d: DropHit) {
+    log.insert(0, d);
+    log.truncate(CAP);
+}
+
+static LOG: Mutex<Option<Vec<DropHit>>> = Mutex::new(None);
+
+/// Every drop ever logged (newest first, capped at 5000), for stats and the gallery.
+pub fn all() -> Vec<DropHit> {
+    let mut g = LOG.lock().unwrap_or_else(|e| e.into_inner());
+    g.get_or_insert_with(|| load(&log_file())).clone()
+}
+
+fn add(d: DropHit) {
+    let snapshot = {
+        let mut g = LOG.lock().unwrap_or_else(|e| e.into_inner());
+        let log = g.get_or_insert_with(|| load(&log_file()));
+        push_capped(log, d);
+        log.clone()
+    };
+    let _ = save(&log_file(), &snapshot); // outside the lock: drop_feed/drop_stats run on the UI thread
+}
+
+/// The (account, keyword) pairs seen lately, for the 60 s dedupe.
 pub struct Feed {
-    recent: VecDeque<DropHit>,
     seen: Vec<(u64, String, Instant)>,
 }
 
 impl Feed {
     pub const fn new() -> Self {
-        Feed { recent: VecDeque::new(), seen: Vec::new() }
+        Feed { seen: Vec::new() }
     }
 
     /// False if this account saw this keyword (any case) in the last 60 s. A repeat sighting restarts the
@@ -65,17 +95,11 @@ impl Feed {
         true
     }
 
-    pub fn push(&mut self, d: DropHit) {
-        self.recent.push_front(d);
-        self.recent.truncate(KEEP);
-    }
-
-    pub fn recent(&self, n: usize) -> Vec<DropHit> {
-        self.recent.iter().take(n).cloned().collect()
+    /// Window unchanged since the last scan: whatever it showed is still on screen, keep it quiet.
+    pub fn touch(&mut self, user_id: u64, now: Instant) {
+        self.seen.iter_mut().filter(|s| s.0 == user_id).for_each(|s| s.2 = now);
     }
 }
-
-pub static FEED: Mutex<Feed> = Mutex::new(Feed::new());
 
 /// (keyword, line) for each keyword found in the OCR lines, case-insensitive; first matching line wins.
 pub fn find(lines: &[String], keywords: &[String]) -> Vec<(String, String)> {
@@ -112,16 +136,71 @@ fn clients(state: &AppState) -> Vec<(u64, String, isize, Option<u64>)> {
     cs.into_iter().map(|(u, n, h)| (u, n, h, t.get(&u).and_then(place_of))).collect()
 }
 
-/// Scan worker: own std::thread (one OCR engine), every ~3 s. See the scan agent brief.
-pub fn start(_app: AppHandle) {
-    todo!("scan agent")
+/// Scan worker: own std::thread (one OCR engine), every ~3 s.
+pub fn start(app: AppHandle) {
+    let _ = std::thread::Builder::new().name("drop-scan".into()).spawn(move || {
+        let mut ocr: Option<capture::Ocr> = None;
+        let mut prints: HashMap<isize, u64> = HashMap::new();
+        let mut feed = Feed::new();
+        loop {
+            std::thread::sleep(Duration::from_secs(3));
+            // a panic in one tick must not kill the worker
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tick(&app, &mut ocr, &mut prints, &mut feed)));
+        }
+    });
+}
+
+fn tick(app: &AppHandle, ocr: &mut Option<capture::Ocr>, prints: &mut HashMap<isize, u64>, feed: &mut Feed) {
+    let state = app.state::<AppState>();
+    let cfg = dropcfg::current();
+    let cs = clients(&state);
+    prints.retain(|h, _| cs.iter().any(|c| c.2 == *h));
+    for (uid, name, hwnd, place) in cs {
+        let Some(watch) = place.and_then(|p| cfg.watches.iter().find(|w| w.enabled && w.place_id == p)) else { continue };
+        let items: Vec<_> = watch.items.iter().filter(|i| i.enabled && !i.text.trim().is_empty()).collect();
+        if items.is_empty() {
+            continue;
+        }
+        let Ok(frame) = capture::capture(hwnd) else { continue };
+        let fp = capture::fingerprint(&frame);
+        if prints.get(&hwnd) == Some(&fp) {
+            feed.touch(uid, Instant::now());
+            continue;
+        }
+        if ocr.is_none() {
+            *ocr = capture::Ocr::new().ok();
+        }
+        let Some(Ok(lines)) = ocr.as_ref().map(|o| o.read(&frame)) else { continue };
+        prints.insert(hwnd, fp);
+        let keys: Vec<String> = items.iter().map(|i| i.text.clone()).collect();
+        let mut png: Option<Option<Vec<u8>>> = None; // encoded once per frame, only if something hits
+        for (item, text) in find(&lines, &keys) {
+            if !feed.fresh(uid, &item, Instant::now()) {
+                continue;
+            }
+            let png = png.get_or_insert_with(|| capture::encode_png(&frame).ok());
+            let ts = now_secs();
+            let shot = png.as_ref().and_then(|p| shots::save(p, ts, uid).ok());
+            let tier = items.iter().find(|i| i.text == item).map(|i| i.tier.clone()).unwrap_or_default();
+            let hit = DropHit { ts, user_id: uid, name: name.clone(), place_id: watch.place_id, item: item.clone(), tier, text: text.clone(), shot };
+            add(hit.clone());
+            let _ = app.emit("drop", &hit);
+            log_event(&state, Some(uid), &name, "drop", format!("{item}: {text}"));
+            discord::notify(app, "drop", &name, &format!("{item}: {text}"), png.clone());
+        }
+    }
+}
+
+/// Newest-first slice of `all`, optionally one place; limit default 50, max 500.
+fn pick(all: &[DropHit], limit: Option<usize>, place_id: Option<u64>) -> Vec<DropHit> {
+    all.iter().filter(|d| place_id.is_none_or(|p| d.place_id == p)).take(limit.unwrap_or(50).min(500)).cloned().collect()
 }
 
 // ---- commands ----
 
 #[tauri::command]
-pub fn drop_feed(limit: Option<usize>) -> Vec<DropHit> {
-    FEED.lock().map(|f| f.recent(limit.unwrap_or(50).min(KEEP))).unwrap_or_default()
+pub fn drop_feed(limit: Option<usize>, place_id: Option<u64>) -> Vec<DropHit> {
+    pick(&all(), limit, place_id)
 }
 
 /// OCR text of this account's window right now, to tune keywords.
@@ -182,16 +261,40 @@ mod tests {
         assert!(f.fresh(1, "Secret", t)); // other keyword
         assert!(!f.fresh(1, "Mythic", t + Duration::from_secs(61))); // still on screen at 59 s: stays quiet
         assert!(f.fresh(1, "Mythic", t + Duration::from_secs(61 + 60)));
+        f.touch(1, t + Duration::from_secs(170)); // unchanged frame counts as still seen
+        assert!(!f.fresh(1, "Mythic", t + Duration::from_secs(225)));
+    }
+
+    fn hit(ts: u64, place_id: u64) -> DropHit {
+        DropHit { ts, user_id: 1, name: "a".into(), place_id, item: "k".into(), tier: String::new(), text: String::new(), shot: None }
     }
 
     #[test]
-    fn feed_keeps_newest_100() {
-        let mut f = Feed::new();
-        for i in 0..150 {
-            f.push(DropHit { ts: i, user_id: 1, name: "a".into(), place_id: 1, item: "k".into(), tier: String::new(), text: String::new(), shot: None });
+    fn log_caps_roundtrips_and_survives_corruption() {
+        let mut log = Vec::new();
+        for i in 0..CAP as u64 + 10 {
+            push_capped(&mut log, hit(i, 1));
         }
-        let r = f.recent(500);
-        assert_eq!((r.len(), r[0].ts, r[99].ts), (100, 149, 50));
+        assert_eq!((log.len(), log[0].ts), (CAP, CAP as u64 + 9));
+        let dir = std::env::temp_dir().join(format!("drops-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("drops_log.json");
+        assert!(load(&f).is_empty()); // missing
+        save(&f, &log).unwrap();
+        assert_eq!(load(&f), log);
+        std::fs::write(&f, b"{not json").unwrap();
+        assert!(load(&f).is_empty()); // corrupt
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pick_filters_and_limits() {
+        let all = vec![hit(5, 1), hit(4, 2), hit(3, 1), hit(2, 1)];
+        assert_eq!(pick(&all, None, None).len(), 4);
+        assert_eq!(pick(&all, Some(2), Some(1)).iter().map(|d| d.ts).collect::<Vec<_>>(), vec![5, 3]);
+        assert!(pick(&all, None, Some(9)).is_empty());
+        let big: Vec<_> = (0..600).map(|i| hit(i, 1)).collect();
+        assert_eq!(pick(&big, Some(10_000), None).len(), 500);
     }
 
     #[test]
