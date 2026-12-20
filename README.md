@@ -25,6 +25,16 @@ Not affiliated with or endorsed by Roblox Corporation.
 - Backup export/import of labels and settings (logins are never in the file)
 - Automatic updates from this repository's releases (signed)
 
+## Good to know
+
+- **Roblox limits the window size.** A Roblox window can't be made smaller than about 800x600, so only
+  a few fit on one screen without overlapping (2 side by side on a 1080p screen). The Dashboard shows as
+  many as fit and puts the rest on extra pages (‹ 1/2 ›). This is a Roblox limit, not an app setting.
+- **New accounts get Roblox security checks.** Roblox may show a security check (like "Press and hold"
+  or a puzzle) when you sign in, especially for new accounts or many logins in a short time. You solve
+  it yourself in the login window; the app never skips or solves these checks. Launching many accounts
+  quickly can also trigger checks, which is why there is a wait between launches.
+
 ## Safety
 
 What the app does to keep your accounts safe:
