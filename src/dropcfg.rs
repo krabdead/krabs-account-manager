@@ -1,0 +1,366 @@
+//! Games page config: watched games, detection checklists, rarity tiers and Discord alerts.
+//! Own file (drops.json next to settings.json) so the webhook never rides along in get_settings,
+//! save_settings, export or import. The full webhook never goes back to the UI.
+//!
+//! CONTRACT (other modules and the UI rely on these names; do not rename):
+//! - `current()` cached config; `store(cfg)` cleans, saves, updates the cache.
+//! - commands: get_drop_config, save_drop_config {config}, set_discord_webhook {url}.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// Kinds that can be sent to Discord.
+pub const EVENTS: [&str; 5] = ["drop", "gave_up", "rejoin", "login_expired", "ended"];
+/// Built-in sound names the UI can synthesize.
+pub const SOUNDS: [&str; 5] = ["chime", "bell", "fanfare", "ping", "none"];
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Item {
+    /// Text to look for on screen, case-insensitive (trimmed, 1..=40 chars).
+    pub text: String,
+    /// Name of a tier in `DropConfig::tiers`; unknown names fall back to no tier ("").
+    pub tier: String,
+    pub enabled: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Tier {
+    pub name: String,
+    /// "#rrggbb"
+    pub color: String,
+    /// one of SOUNDS
+    pub sound: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct GameWatch {
+    pub place_id: u64,
+    pub name: String,
+    pub enabled: bool,
+    pub items: Vec<Item>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct DropConfig {
+    pub watches: Vec<GameWatch>,
+    pub tiers: Vec<Tier>,
+    /// Secret. Valid https Discord webhook URL or "".
+    pub discord_webhook: String,
+    /// Subset of EVENTS.
+    pub discord_events: Vec<String>,
+}
+
+/// What the UI sees: the webhook only as set / not set.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct PublicConfig {
+    pub watches: Vec<GameWatch>,
+    pub tiers: Vec<Tier>,
+    pub discord_events: Vec<String>,
+    pub discord_set: bool,
+}
+
+/// Anime Pixel Legends (root place of universe 10774764208).
+pub const APL_PLACE: u64 = 127888232241302;
+
+impl Default for DropConfig {
+    fn default() -> Self {
+        let tier = |n: &str, c: &str, s: &str| Tier { name: n.into(), color: c.into(), sound: s.into() };
+        let item = |t: &str, tier: &str, on: bool| Item { text: t.into(), tier: tier.into(), enabled: on };
+        DropConfig {
+            watches: vec![GameWatch {
+                place_id: APL_PLACE,
+                name: "Anime Pixel Legends".into(),
+                enabled: true,
+                items: vec![
+                    item("Divine", "Divine", true),
+                    item("Secret", "Secret", true),
+                    item("Mythic", "Mythic", true),
+                    item("Shiny", "Legendary", true),
+                    item("Legendary", "Legendary", false),
+                    item("Epic", "Epic", false),
+                ],
+            }],
+            tiers: vec![
+                tier("Divine", "#fde047", "fanfare"),
+                tier("Secret", "#f472b6", "fanfare"),
+                tier("Mythic", "#f43f5e", "bell"),
+                tier("Legendary", "#fbbf24", "chime"),
+                tier("Epic", "#a78bfa", "ping"),
+                tier("Rare", "#60a5fa", "ping"),
+            ],
+            discord_webhook: String::new(),
+            discord_events: ["drop", "gave_up", "login_expired"].map(String::from).to_vec(),
+        }
+    }
+}
+
+pub fn file() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default();
+    base.join("RobloxAccountManager").join("drops.json")
+}
+
+/// https, host discord.com or discordapp.com, path /api/webhooks/..., at most 200 chars.
+pub fn valid_webhook(url: &str) -> bool {
+    if url.len() > 200 || url.chars().any(|c| c.is_whitespace()) {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    // exact host compare also rejects userinfo (@), ports (:) and look-alike hosts
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    matches!(host, "discord.com" | "discordapp.com")
+        && path.strip_prefix("api/webhooks/").is_some_and(|p| !p.is_empty())
+}
+
+/// Case-insensitive dedupe on `key`, keeping the first, capped at `max`.
+fn uniq<T>(v: &mut Vec<T>, max: usize, key: impl Fn(&T) -> String) {
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|x| seen.insert(key(x).to_lowercase()));
+    v.truncate(max);
+}
+
+fn trim_to(s: &mut String, max: usize) {
+    *s = s.trim().chars().take(max).collect::<String>().trim().to_string();
+}
+
+fn hex_color(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Trim + cap + dedupe everything; invalid webhook -> "", unknown events dropped.
+pub fn clean(c: &mut DropConfig) {
+    for t in &mut c.tiers {
+        trim_to(&mut t.name, 20);
+        t.color = t.color.trim().to_lowercase();
+        if !hex_color(&t.color) {
+            t.color = "#a78bfa".into();
+        }
+        if !SOUNDS.contains(&t.sound.as_str()) {
+            t.sound = "chime".into();
+        }
+    }
+    c.tiers.retain(|t| !t.name.is_empty());
+    uniq(&mut c.tiers, 12, |t| t.name.clone());
+
+    c.watches.retain(|w| w.place_id != 0);
+    uniq(&mut c.watches, 20, |w| w.place_id.to_string());
+    for w in &mut c.watches {
+        trim_to(&mut w.name, 60);
+        for i in &mut w.items {
+            trim_to(&mut i.text, 40);
+            i.tier = match c.tiers.iter().find(|t| t.name.eq_ignore_ascii_case(i.tier.trim())) {
+                Some(t) => t.name.clone(),
+                None => String::new(),
+            };
+        }
+        w.items.retain(|i| !i.text.is_empty());
+        uniq(&mut w.items, 50, |i| i.text.clone());
+    }
+
+    c.discord_events.retain(|e| EVENTS.contains(&e.as_str()));
+    uniq(&mut c.discord_events, usize::MAX, |e| e.clone());
+    c.discord_webhook = c.discord_webhook.trim().to_string();
+    if !valid_webhook(&c.discord_webhook) {
+        c.discord_webhook.clear();
+    }
+}
+
+/// Missing or corrupt file gives defaults.
+pub fn load(path: &Path) -> DropConfig {
+    let mut c = std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    clean(&mut c);
+    c
+}
+
+pub fn save(c: &DropConfig, path: &Path) -> Result<(), String> {
+    use std::io::Write;
+    fn err(ctx: &'static str) -> impl Fn(std::io::Error) -> String {
+        move |e| format!("{ctx}: {e}")
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(err("create dir"))?;
+    }
+    let json = serde_json::to_vec_pretty(c).map_err(|e| format!("serialize: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    let mut f = std::fs::File::create(&tmp).map_err(err("create tmp"))?;
+    f.write_all(&json).map_err(err("write"))?;
+    f.sync_all().map_err(err("sync"))?;
+    drop(f);
+    std::fs::rename(&tmp, path).map_err(err("rename"))
+}
+
+static CACHE: Mutex<Option<DropConfig>> = Mutex::new(None);
+/// Held across read-modify-write in the commands, so two saves can't undo each other (e.g. a cleared webhook coming back).
+static EDIT: Mutex<()> = Mutex::new(());
+
+/// Forget-password reset: deletes drops.json (it holds the webhook) and resets the cache to defaults.
+pub fn wipe() {
+    let _g = EDIT.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = std::fs::remove_file(file());
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(DropConfig::default());
+}
+
+/// Cached config (loaded from `file()` on first use). Cheap enough for the 3 s scan loop.
+pub fn current() -> DropConfig {
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    c.get_or_insert_with(|| load(&file())).clone()
+}
+
+/// Cleans, saves to `file()` and refreshes the cache.
+pub fn store(mut cfg: DropConfig) -> Result<DropConfig, String> {
+    clean(&mut cfg);
+    save(&cfg, &file())?;
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(cfg.clone());
+    Ok(cfg)
+}
+
+pub fn public(c: &DropConfig) -> PublicConfig {
+    PublicConfig { watches: c.watches.clone(), tiers: c.tiers.clone(), discord_events: c.discord_events.clone(), discord_set: !c.discord_webhook.is_empty() }
+}
+
+#[tauri::command]
+pub fn get_drop_config() -> PublicConfig {
+    public(&current())
+}
+
+/// Saves everything but the webhook, which stays as stored.
+#[tauri::command]
+pub fn save_drop_config(config: PublicConfig) -> Result<PublicConfig, String> {
+    let _g = EDIT.lock().unwrap_or_else(|e| e.into_inner());
+    let cur = current();
+    let cfg = DropConfig { watches: config.watches, tiers: config.tiers, discord_events: config.discord_events, discord_webhook: cur.discord_webhook };
+    store(cfg).map(|c| public(&c))
+}
+
+/// "" clears the webhook; an invalid URL is an error (and the old one stays).
+#[tauri::command]
+pub fn set_discord_webhook(url: String) -> Result<PublicConfig, String> {
+    let url = url.trim().to_string();
+    if !url.is_empty() && !valid_webhook(&url) {
+        return Err("That isn't a Discord webhook link (https://discord.com/api/webhooks/…)".into());
+    }
+    let _g = EDIT.lock().unwrap_or_else(|e| e.into_inner());
+    store(DropConfig { discord_webhook: url, ..current() }).map(|c| public(&c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_dir() -> PathBuf {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("dropcfg-test-{n}-{:?}", std::thread::current().id()).replace(['(', ')'], ""))
+    }
+
+    const HOOK: &str = "https://discord.com/api/webhooks/1/abc";
+
+    #[test]
+    fn defaults_are_clean() {
+        let d = DropConfig::default();
+        let mut c = d.clone();
+        clean(&mut c);
+        assert_eq!(c, d);
+        assert!(d.watches[0].items.iter().all(|i| d.tiers.iter().any(|t| t.name == i.tier)));
+    }
+
+    #[test]
+    fn webhook_validation() {
+        assert!(valid_webhook(HOOK));
+        assert!(valid_webhook("https://discordapp.com/api/webhooks/1/abc"));
+        assert!(!valid_webhook("http://discord.com/api/webhooks/1/abc"));
+        assert!(!valid_webhook("https://example.com/api/webhooks/1/abc"));
+        assert!(!valid_webhook("https://discord.com.evil.com/api/webhooks/1/abc"));
+        assert!(!valid_webhook("https://discord.com@evil.com/api/webhooks/1/abc"));
+        assert!(!valid_webhook("https://evil.com@discord.com/api/webhooks/1/abc"));
+        assert!(!valid_webhook("https://discord.com:8080/api/webhooks/1/abc"));
+        assert!(!valid_webhook("https://discord.com/other/1"));
+        assert!(!valid_webhook("https://discord.com/api/webhooks/"));
+        assert!(!valid_webhook("https://discord.com/api/webhooks/1 2"));
+        assert!(!valid_webhook(&format!("{HOOK}{}", "a".repeat(200))));
+        assert!(!valid_webhook(""));
+    }
+
+    #[test]
+    fn clean_caps_dedupes_and_falls_back() {
+        let mut c = DropConfig::default();
+        let item = |t: &str, tier: &str| Item { text: t.into(), tier: tier.into(), enabled: true };
+        c.tiers = vec![
+            Tier { name: " Big ".into(), color: "#ABCDEF".into(), sound: "bell".into() },
+            Tier { name: "big".into(), ..Default::default() },
+            Tier { name: "  ".into(), ..Default::default() },
+            Tier { name: "Bad".into(), color: "red".into(), sound: "boom".into() },
+        ];
+        c.watches = vec![
+            GameWatch { place_id: 0, ..Default::default() },
+            GameWatch {
+                place_id: 5,
+                name: format!("  {}  ", "n".repeat(100)),
+                enabled: true,
+                items: vec![item(" Foo ", "BIG"), item("foo", "Bad"), item("", "Bad"), item("x", "nope"), item(&"y".repeat(60), "")],
+            },
+            GameWatch { place_id: 5, ..Default::default() },
+        ];
+        c.watches[1].items.extend((0..80).map(|i| item(&format!("i{i}"), "")));
+        c.discord_events = ["drop", "bogus", "drop", "ended"].map(String::from).to_vec();
+        c.discord_webhook = " http://bad ".into();
+        clean(&mut c);
+        assert_eq!(c.tiers.len(), 2);
+        assert_eq!((c.tiers[0].name.as_str(), c.tiers[0].color.as_str(), c.tiers[0].sound.as_str()), ("Big", "#abcdef", "bell"));
+        assert_eq!((c.tiers[1].color.as_str(), c.tiers[1].sound.as_str()), ("#a78bfa", "chime"));
+        assert_eq!(c.watches.len(), 1);
+        let w = &c.watches[0];
+        assert_eq!(w.name.len(), 60);
+        assert_eq!(w.items.len(), 50);
+        assert_eq!((w.items[0].text.as_str(), w.items[0].tier.as_str()), ("Foo", "Big"));
+        assert_eq!(w.items[1].text, "x");
+        assert_eq!(w.items[1].tier, "");
+        assert_eq!(w.items[2].text.len(), 40);
+        assert_eq!(c.discord_events, ["drop", "ended"]);
+        assert_eq!(c.discord_webhook, "");
+    }
+
+    #[test]
+    fn caps_tiers_and_watches() {
+        let mut c = DropConfig::default();
+        c.tiers = (0..30).map(|i| Tier { name: format!("t{i}"), ..Default::default() }).collect();
+        c.watches = (1..40).map(|i| GameWatch { place_id: i, ..Default::default() }).collect();
+        clean(&mut c);
+        assert_eq!((c.tiers.len(), c.watches.len()), (12, 20));
+    }
+
+    #[test]
+    fn load_partial_corrupt_missing() {
+        let d = tmp_dir();
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("d.json");
+        assert_eq!(load(&p), DropConfig::default());
+        std::fs::write(&p, "{not json").unwrap();
+        assert_eq!(load(&p), DropConfig::default());
+        std::fs::write(&p, r#"{"discord_events":["ended"]}"#).unwrap();
+        let c = load(&p);
+        assert_eq!(c.discord_events, ["ended"]);
+        assert_eq!(c.tiers, DropConfig::default().tiers);
+    }
+
+    #[test]
+    fn save_load_roundtrip_keeps_webhook() {
+        let p = tmp_dir().join("sub").join("drops.json");
+        let c = DropConfig { discord_webhook: HOOK.into(), ..Default::default() };
+        save(&c, &p).unwrap();
+        assert_eq!(load(&p), c);
+        // save_drop_config rebuilds from the UI copy plus the stored webhook
+        let ui = public(&c);
+        assert!(ui.discord_set);
+        let mut back = DropConfig { watches: ui.watches, tiers: ui.tiers, discord_events: ui.discord_events, discord_webhook: c.discord_webhook.clone() };
+        clean(&mut back);
+        assert_eq!(back, c);
+    }
+}

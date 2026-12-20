@@ -11,6 +11,12 @@ mod thumbs;
 mod background;
 mod history;
 mod login_watch;
+mod drops;
+mod capture;
+mod dropcfg;
+mod dropstats;
+mod shots;
+mod discord;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -758,11 +764,14 @@ fn log_event(state: &AppState, user_id: Option<u64>, name: &str, kind: &str, det
 fn log_event_ex(state: &AppState, user_id: Option<u64>, name: &str, kind: &str, detail: String, secs: u64, place_id: u64) {
     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     if let Ok(mut h) = state.history.lock() {
-        h.push(history::Event { ts, user_id, name: name.to_string(), kind: kind.to_string(), detail, secs, place_id });
+        h.push(history::Event { ts, user_id, name: name.to_string(), kind: kind.to_string(), detail: detail.clone(), secs, place_id });
         let _ = h.save(&history::history_file());
     }
     if let Some(app) = state.app.get() {
         let _ = app.emit("history", ());
+        if kind != "drop" {
+            discord::notify(app, kind, name, &detail, None); // drops send their own, with the screenshot
+        }
     }
 }
 
@@ -866,11 +875,12 @@ async fn launch_accounts(
         let secs = if i + 1 == picked.len() { 30 } else { 15 };
         match launch_one(&state, a, &target, secs).await {
             Ok(Some(pid)) => {
+                // kept for every launch: the Games page reads the place from it
+                if let Ok(mut t) = state.targets.lock() {
+                    t.insert(a.user_id, target.clone());
+                }
                 let wanted = st0.rejoin_accounts.is_empty() || st0.rejoin_accounts.contains(&a.user_id);
                 if st0.auto_rejoin && wanted {
-                    if let Ok(mut t) = state.targets.lock() {
-                        t.insert(a.user_id, target.clone());
-                    }
                     if let Ok(mut r) = state.rejoin.lock() {
                         r.track(a.user_id, pid, String::new());
                     }
@@ -1478,6 +1488,8 @@ async fn reset_all(state: State<'_, AppState>) -> Result<(), String> {
         }
     }
     *s = Session::default();
+    dropcfg::wipe(); // the Discord webhook is a secret too
+    drops::wipe();
     drop(s);
     login_watch::clear(&state);
     Ok(())
@@ -1559,6 +1571,7 @@ pub fn run() {
         .setup(|app| {
             let h = app.handle().clone();
             let _ = app.state::<AppState>().app.set(h.clone());
+            drops::start(h.clone());
             tauri::async_runtime::spawn(quiet_loop(h.clone()));
             tauri::async_runtime::spawn(rejoin_loop(h.clone()));
             tauri::async_runtime::spawn(login_watch::watch_loop(h));
@@ -1654,7 +1667,16 @@ pub fn run() {
             clear_history,
             show_main,
             toggle_switcher,
-            switcher_resize
+            switcher_resize,
+            drops::drop_feed,
+            drops::test_drop_scan,
+            drops::drop_clients,
+            dropcfg::get_drop_config,
+            dropcfg::save_drop_config,
+            dropcfg::set_discord_webhook,
+            dropstats::drop_stats,
+            shots::drop_image,
+            discord::test_discord
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
