@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-drop-clients"
+description = "Enables the drop_clients command without any pre-configured scope."
+commands.allow = ["drop_clients"]
+
+[[permission]]
+identifier = "deny-drop-clients"
+description = "Denies the drop_clients command without any pre-configured scope."
+commands.deny = ["drop_clients"]

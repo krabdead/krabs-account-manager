@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-arrange-windows"
+description = "Enables the arrange_windows command without any pre-configured scope."
+commands.allow = ["arrange_windows"]
+
+[[permission]]
+identifier = "deny-arrange-windows"
+description = "Denies the arrange_windows command without any pre-configured scope."
+commands.deny = ["arrange_windows"]

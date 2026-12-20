@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-switcher-resize"
+description = "Enables the switcher_resize command without any pre-configured scope."
+commands.allow = ["switcher_resize"]
+
+[[permission]]
+identifier = "deny-switcher-resize"
+description = "Denies the switcher_resize command without any pre-configured scope."
+commands.deny = ["switcher_resize"]

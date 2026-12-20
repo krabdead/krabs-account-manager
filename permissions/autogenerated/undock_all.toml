@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-undock-all"
+description = "Enables the undock_all command without any pre-configured scope."
+commands.allow = ["undock_all"]
+
+[[permission]]
+identifier = "deny-undock-all"
+description = "Denies the undock_all command without any pre-configured scope."
+commands.deny = ["undock_all"]

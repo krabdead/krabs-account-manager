@@ -56,6 +56,13 @@ fn push_capped(log: &mut Vec<DropHit>, d: DropHit) {
 
 static LOG: Mutex<Option<Vec<DropHit>>> = Mutex::new(None);
 
+/// Forget-password reset: deletes the drop log and all screenshots.
+pub fn wipe() {
+    *LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
+    let _ = std::fs::remove_file(log_file());
+    let _ = std::fs::remove_dir_all(shots::dir());
+}
+
 /// Every drop ever logged (newest first, capped at 5000), for stats and the gallery.
 pub fn all() -> Vec<DropHit> {
     let mut g = LOG.lock().unwrap_or_else(|e| e.into_inner());

@@ -198,6 +198,15 @@ pub fn save(c: &DropConfig, path: &Path) -> Result<(), String> {
 }
 
 static CACHE: Mutex<Option<DropConfig>> = Mutex::new(None);
+/// Held across read-modify-write in the commands, so two saves can't undo each other (e.g. a cleared webhook coming back).
+static EDIT: Mutex<()> = Mutex::new(());
+
+/// Forget-password reset: deletes drops.json (it holds the webhook) and resets the cache to defaults.
+pub fn wipe() {
+    let _g = EDIT.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = std::fs::remove_file(file());
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(DropConfig::default());
+}
 
 /// Cached config (loaded from `file()` on first use). Cheap enough for the 3 s scan loop.
 pub fn current() -> DropConfig {
@@ -225,6 +234,7 @@ pub fn get_drop_config() -> PublicConfig {
 /// Saves everything but the webhook, which stays as stored.
 #[tauri::command]
 pub fn save_drop_config(config: PublicConfig) -> Result<PublicConfig, String> {
+    let _g = EDIT.lock().unwrap_or_else(|e| e.into_inner());
     let cur = current();
     let cfg = DropConfig { watches: config.watches, tiers: config.tiers, discord_events: config.discord_events, discord_webhook: cur.discord_webhook };
     store(cfg).map(|c| public(&c))
@@ -237,6 +247,7 @@ pub fn set_discord_webhook(url: String) -> Result<PublicConfig, String> {
     if !url.is_empty() && !valid_webhook(&url) {
         return Err("That isn't a Discord webhook link (https://discord.com/api/webhooks/…)".into());
     }
+    let _g = EDIT.lock().unwrap_or_else(|e| e.into_inner());
     store(DropConfig { discord_webhook: url, ..current() }).map(|c| public(&c))
 }
 

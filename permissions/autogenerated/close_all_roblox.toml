@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-close-all-roblox"
+description = "Enables the close_all_roblox command without any pre-configured scope."
+commands.allow = ["close_all_roblox"]
+
+[[permission]]
+identifier = "deny-close-all-roblox"
+description = "Denies the close_all_roblox command without any pre-configured scope."
+commands.deny = ["close_all_roblox"]

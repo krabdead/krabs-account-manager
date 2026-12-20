@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-drop-image"
+description = "Enables the drop_image command without any pre-configured scope."
+commands.allow = ["drop_image"]
+
+[[permission]]
+identifier = "deny-drop-image"
+description = "Denies the drop_image command without any pre-configured scope."
+commands.deny = ["drop_image"]

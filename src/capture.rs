@@ -124,7 +124,7 @@ pub fn capture(hwnd: isize) -> Result<Frame, String> {
         let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         GetWindowRect(hwnd, &mut r);
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        if w <= 0 || h <= 0 || w > 8192 || h > 8192 {
+        if w <= 0 || h <= 0 || w > 4096 || h > 4096 { // 4096² BGRA is already 64 MB
             return Err("Window has no usable size".into());
         }
         let screen = GetDC(null_mut());
@@ -157,7 +157,7 @@ pub fn capture(hwnd: isize) -> Result<Frame, String> {
 /// Halves the image (nearest pixel) until it fits `max` on both sides.
 pub fn shrink(mut w: i32, mut h: i32, mut px: Vec<u8>, max: i32) -> (i32, i32, Vec<u8>) {
     while w > max || h > max {
-        let (nw, nh) = (w / 2, h / 2);
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
         let mut out = Vec::with_capacity((nw * nh * 4) as usize);
         for y in 0..nh {
             for x in 0..nw {

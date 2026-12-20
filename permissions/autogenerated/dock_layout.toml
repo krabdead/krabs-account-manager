@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dock-layout"
+description = "Enables the dock_layout command without any pre-configured scope."
+commands.allow = ["dock_layout"]
+
+[[permission]]
+identifier = "deny-dock-layout"
+description = "Denies the dock_layout command without any pre-configured scope."
+commands.deny = ["dock_layout"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-focus-client"
+description = "Enables the focus_client command without any pre-configured scope."
+commands.allow = ["focus_client"]
+
+[[permission]]
+identifier = "deny-focus-client"
+description = "Denies the focus_client command without any pre-configured scope."
+commands.deny = ["focus_client"]

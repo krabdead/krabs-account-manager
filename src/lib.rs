@@ -1148,6 +1148,8 @@ async fn reset_all(state: State<'_, AppState>) -> Result<(), String> {
         Err(e) => return Err(e.to_string()),
     }
     *s = Session::default();
+    dropcfg::wipe(); // the Discord webhook is a secret too
+    drops::wipe();
     Ok(())
 }
 
